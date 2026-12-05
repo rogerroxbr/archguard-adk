@@ -27,14 +27,60 @@ class ArchGuardSettings(BaseSettings):
         default="sqlite+aiosqlite:///./archguard_sessions.db",
         description="SQLAlchemy database URL for ADK DatabaseSessionService.",
     )
+    chroma_persist_dir: str = Field(
+        default="./.archguard_chroma",
+        description="Directory path for embedded ChromaDB persistence.",
+    )
+    chroma_collection_name: str = Field(
+        default="archguard_policies",
+        description="ChromaDB collection name for internal architecture and security policies.",
+    )
+    rag_top_k: int = Field(
+        default=3,
+        ge=1,
+        description="Maximum number of policy chunks returned by ChromaDB retrieval.",
+    )
+    rag_min_score: float = Field(
+        default=0.35,
+        ge=0.0,
+        le=1.0,
+        description="Minimum similarity score required to consider local RAG retrieval sufficient.",
+    )
+    mcp_server_command: str | None = Field(
+        default=None,
+        description="Optional command to launch a read-only MCP documentation server.",
+    )
+    mcp_server_args: list[str] = Field(
+        default_factory=list,
+        description="CLI arguments passed to the optional read-only MCP server.",
+    )
+    mcp_timeout_seconds: float = Field(
+        default=5.0,
+        gt=0.0,
+        description="Timeout in seconds for read-only MCP fallback queries.",
+    )
 
-    @field_validator("model_fast", "model_reasoning", "session_db_url")
+    @field_validator(
+        "model_fast",
+        "model_reasoning",
+        "session_db_url",
+        "chroma_persist_dir",
+        "chroma_collection_name",
+    )
     @classmethod
     def _must_not_be_blank(cls, value: str) -> str:
         stripped = value.strip()
         if not stripped:
             raise ValueError("Configuration value must not be empty or whitespace-only.")
         return stripped
+
+    @field_validator("mcp_server_command")
+    @classmethod
+    def _normalize_optional_command(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        return stripped or None
 
 
 def get_settings() -> ArchGuardSettings:
