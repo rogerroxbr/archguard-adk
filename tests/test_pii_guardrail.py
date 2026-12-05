@@ -113,3 +113,63 @@ def test_redact_pii_before_model_handles_list_part_and_content_system_instructio
         "sk-proj1234567890abcdef1234"
         not in request_with_content.config.system_instruction.parts[0].text
     )
+
+
+def test_redact_text_masks_basic_auth_pem_url_creds_slack_aws_and_special_chars() -> None:
+    raw = (
+        "Slack: xoxb-1234567890-abcdef123456 "
+        "AWS: AKIAIOSFODNN7EXAMPLE "
+        "Auth: Authorization: Basic dXNlcjpwYXNzMTIzNA== "
+        "DB: postgres://admin:s3cr3t@Pass@db.internal:5432/app "
+        "Config: password='my+special/secret=value@1$' "
+        "Key: -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----"
+    )
+
+    redacted = redact_text(raw)
+
+    assert "xoxb-1234567890-abcdef123456" not in redacted
+    assert "AKIAIOSFODNN7EXAMPLE" not in redacted
+    assert "dXNlcjpwYXNzMTIzNA==" not in redacted
+    assert "admin:s3cr3t@Pass" not in redacted
+    assert "my+special/secret=value@1$" not in redacted
+    assert "MIIEowIBAAKCAQEA" not in redacted
+    assert "[REDACTED_BASIC_AUTH]" in redacted
+    assert "[REDACTED_CREDENTIALS]" in redacted
+    assert "[REDACTED_PRIVATE_KEY]" in redacted
+
+
+def test_redact_pii_before_model_redacts_structured_part_fields() -> None:
+    part_fc = types.Part(
+        function_call=types.FunctionCall(
+            name="lookup",
+            args={"email": "lead@corp.com", "nested": ["CPF 123.456.789-01"]},
+        )
+    )
+    part_fr = types.Part(
+        function_response=types.FunctionResponse(
+            name="lookup",
+            response={"token": "Bearer secret_token_123456"},
+        )
+    )
+    part_code = types.Part(
+        executable_code=types.ExecutableCode(
+            language=types.Language.PYTHON,
+            code="api_key = 'sk-test1234567890abcdef1234'",
+        )
+    )
+    request = LlmRequest(
+        model="gemini-2.5-flash",
+        contents=[types.Content(role="user", parts=[part_fc, part_fr, part_code])],
+    )
+
+    result = redact_pii_before_model(SimpleNamespace(), request)
+
+    assert result is None
+    assert request.contents[0].parts[0].function_call.args == {
+        "email": "[REDACTED_EMAIL]",
+        "nested": ["CPF [REDACTED_CPF]"],
+    }
+    assert request.contents[0].parts[1].function_response.response == {
+        "token": "[REDACTED_BEARER_TOKEN]",
+    }
+    assert "sk-test1234567890abcdef1234" not in request.contents[0].parts[2].executable_code.code

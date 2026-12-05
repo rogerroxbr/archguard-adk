@@ -7,9 +7,11 @@ from google.adk.runners import Runner
 from google.adk.sessions import DatabaseSessionService, Session
 from google.genai import types
 from opentelemetry import trace
+from pydantic import ValidationError
 
 from archguard.agent import build_root_agent
 from archguard.config import ArchGuardSettings, get_settings
+from archguard.schemas import ProposalSpec
 
 _TRACER = trace.get_tracer("archguard.runner")
 
@@ -19,6 +21,12 @@ def validate_proposal_input(proposal_text: str) -> str:
     if not isinstance(proposal_text, str) or not proposal_text.strip():
         raise ValueError("Proposal input must be a non-empty string.")
     return proposal_text
+
+
+def _validate_identifier(value: str, name: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{name} must be a non-empty string.")
+    return value.strip()
 
 
 def create_session_service(settings: ArchGuardSettings | None = None) -> DatabaseSessionService:
@@ -60,41 +68,57 @@ async def run_intake(
     settings: ArchGuardSettings | None = None,
     session_service: DatabaseSessionService | None = None,
     agent: BaseAgent | None = None,
-) -> Session | None:
+) -> Session:
     """Validate input, execute intake via ADK Runner, and record OTel stage latency."""
     validated_text = validate_proposal_input(proposal_text)
+    validated_session_id = _validate_identifier(session_id, "session_id")
+    validated_user_id = _validate_identifier(user_id, "user_id")
+
+    owns_session_service = session_service is None
     resolved_session_service = session_service or create_session_service(settings=settings)
-    runner = create_runner(
-        agent=agent,
-        session_service=resolved_session_service,
-        app_name=app_name,
-        settings=settings,
-    )
 
-    content = types.Content(
-        role="user",
-        parts=[types.Part.from_text(text=validated_text)],
-    )
+    try:
+        runner = create_runner(
+            agent=agent,
+            session_service=resolved_session_service,
+            app_name=app_name,
+            settings=settings,
+        )
 
-    start_time = time.perf_counter()
-    with _TRACER.start_as_current_span("archguard.intake") as span:
-        span.set_attribute("archguard.stage", "intake")
-        span.set_attribute("archguard.session_id", session_id)
-        span.set_attribute("archguard.input_length", len(validated_text))
+        content = types.Content(
+            role="user",
+            parts=[types.Part.from_text(text=validated_text)],
+        )
 
+        start_time = time.perf_counter()
+        with _TRACER.start_as_current_span("archguard.intake", record_exception=False) as span:
+            span.set_attribute("archguard.stage", "intake")
+            span.set_attribute("archguard.session_id", validated_session_id)
+            span.set_attribute("archguard.input_length", len(validated_text))
+
+            try:
+                async for _ in runner.run_async(
+                    user_id=validated_user_id,
+                    session_id=validated_session_id,
+                    new_message=content,
+                ):
+                    pass
+            finally:
+                elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+                span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
+
+        session = await resolved_session_service.get_session(
+            app_name=app_name,
+            user_id=validated_user_id,
+            session_id=validated_session_id,
+        )
+        if session is None or "proposal_spec" not in session.state:
+            raise RuntimeError("Intake finished without populating Session.state['proposal_spec'].")
         try:
-            async for _ in runner.run_async(
-                user_id=user_id,
-                session_id=session_id,
-                new_message=content,
-            ):
-                pass
-        finally:
-            elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-            span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
-
-    return await resolved_session_service.get_session(
-        app_name=app_name,
-        user_id=user_id,
-        session_id=session_id,
-    )
+            ProposalSpec.model_validate(session.state["proposal_spec"])
+        except ValidationError as exc:
+            raise RuntimeError(f"Session.state['proposal_spec'] failed validation: {exc}") from exc
+        return session
+    finally:
+        if owns_session_service and hasattr(resolved_session_service, "db_engine"):
+            await resolved_session_service.db_engine.dispose()

@@ -186,3 +186,78 @@ async def test_intake_persists_proposal_spec_in_sqlite_and_records_safe_otel_spa
     assert "architect@corp-example.com" not in serialized_attrs
     assert "top_secret_bearer_123456" not in serialized_attrs
     assert "Event-Driven Payments Gateway" not in serialized_attrs
+
+
+def test_policy_context_defaults_and_fields() -> None:
+    from archguard.schemas import PolicyContext
+
+    ctx = PolicyContext(
+        matched_policies=["POL-SEC-01"],
+        sources=["policies/security.md#L10"],
+        mcp_fallback_used=False,
+    )
+    assert ctx.matched_policies == ["POL-SEC-01"]
+    assert ctx.open_questions == []
+
+
+async def test_run_intake_rejects_blank_identifiers(tmp_path: Path) -> None:
+    fake_llm = _FakeIntakeLlm()
+    agent = build_root_agent(model=fake_llm)
+    settings = ArchGuardSettings(
+        session_db_url=f"sqlite+aiosqlite:///{(tmp_path / 'ids.db').as_posix()}"
+    )
+
+    with pytest.raises(ValueError, match="session_id"):
+        await run_intake("Valid proposal", session_id="   ", settings=settings, agent=agent)
+
+    with pytest.raises(ValueError, match="user_id"):
+        await run_intake(
+            "Valid proposal",
+            session_id="sess-1",
+            user_id="  ",
+            settings=settings,
+            agent=agent,
+        )
+
+
+async def test_run_intake_raises_when_proposal_spec_missing_and_records_no_exception_events(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _EmptyOutputLlm(BaseLlm):
+        model: str = "fake-empty"
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            del llm_request, stream
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part.from_text(text="")])
+            )
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(
+        runner_module,
+        "_TRACER",
+        trace.get_tracer("archguard.runner", tracer_provider=provider),
+    )
+
+    agent = build_root_agent(model=_EmptyOutputLlm())
+    settings = ArchGuardSettings(
+        session_db_url=f"sqlite+aiosqlite:///{(tmp_path / 'missing_spec.db').as_posix()}"
+    )
+
+    with pytest.raises(RuntimeError, match="proposal_spec"):
+        await run_intake(
+            "Proposal with secret CPF 123.456.789-01",
+            session_id="sess-missing",
+            settings=settings,
+            agent=agent,
+        )
+
+    spans = exporter.get_finished_spans()
+    assert len(spans) == 1
+    assert len(spans[0].events) == 0
+    assert "123.456.789-01" not in str(dict(spans[0].attributes or {}))

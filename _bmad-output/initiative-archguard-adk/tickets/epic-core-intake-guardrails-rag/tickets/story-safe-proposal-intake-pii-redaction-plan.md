@@ -99,3 +99,25 @@ context:
 
 - `uv run ruff check .` -- expected: exit 0, zero lint errors
 - `uv run pytest -q` -- expected: all P0 PII, intake, SQLite persistence, and tracing tests pass
+
+
+## Code Review
+
+### 2026-12-05
+**Code review complete.** 0 `decision-needed`, 6 `patch`, 0 `defer`, 7 rejected.
+
+- [x] [Review][Patch] OpenTelemetry span records exception details by default (`record_exception=False` needed to prevent PII in span events) [src/archguard/runner.py:72]
+- [x] [Review][Patch] Non-text `Part` fields (`function_call.args`, `function_response.response`, `executable_code.code`, `code_execution_result.output`) are not redacted [src/archguard/callbacks/pii_guardrail.py:42]
+- [x] [Review][Patch] Secret redaction misses special-character key-value secrets, `Authorization: Basic`, `password=`, PEM keys, and credentialed URLs [src/archguard/callbacks/pii_guardrail.py:16]
+- [x] [Review][Patch] `run_intake` does not validate `session_id`/`user_id` and does not dispose internally created `DatabaseSessionService` [src/archguard/runner.py:55]
+- [x] [Review][Patch] `run_intake` does not verify `Session.state["proposal_spec"]` was populated and valid [src/archguard/runner.py:86]
+- [x] [Review][Patch] Missing tests for `AKIA`/`xox` patterns, `PolicyContext`, `span.events` PII absence, and missing `proposal_spec` error handling [tests/test_pii_guardrail.py:1]
+
+**Rejected:**
+- `R3` (`low`): CPF check-digit validation would reject synthetic test CPFs like `98765432100`; conservative masking is safer for `OKR-3`.
+- `R7` (`false`): ADK CLI/`adk eval` requires module-level `root_agent`, and invalid env config raising `ValidationError` is expected per `E01-REQ-04`.
+- `R8` (`low`): Cosmetic list-item whitespace validator adds complexity for negligible gain.
+- `R11` (`low`): ADK `Runner` wraps `contents` in `types.Content`; raw `str`/`dict` in `contents` is unreachable via `Runner`.
+- `R12` (`low`): Passing whitespace `model="   "` to `build_intake_agent` is unlikely caller misuse.
+- `R14` (`false`): Wrapper-level validation/OTel in `runner.py` matches the approved plan.
+- `R15` (`false`): Offline `_FakeIntakeLlm` and deferring `ParallelAgent`/`LoopAgent` to `E02` match the approved plan.
