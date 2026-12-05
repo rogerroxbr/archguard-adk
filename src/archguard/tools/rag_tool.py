@@ -9,6 +9,7 @@ import chromadb
 from chromadb.api.types import Documents, EmbeddingFunction, Embeddings, Space
 from google.adk.tools import ToolContext
 
+from archguard.callbacks.pii_guardrail import redact_text
 from archguard.config import ArchGuardSettings, get_settings
 from archguard.schemas import PolicyContext
 
@@ -86,9 +87,12 @@ def _merge_unique(existing: list[str], additions: list[str]) -> list[str]:
 
 
 def _load_policy_context(tool_context: ToolContext | None) -> PolicyContext:
-    if tool_context is None or "policy_context" not in tool_context.state:
+    if tool_context is None:
         return PolicyContext()
-    return PolicyContext.model_validate(tool_context.state["policy_context"])
+    raw = tool_context.state.get("policy_context")
+    if raw is None:
+        return PolicyContext()
+    return PolicyContext.model_validate(raw)
 
 
 def index_policies(
@@ -107,9 +111,9 @@ def index_policies(
     texts: list[str] = []
     metadatas: list[dict[str, str]] = []
     for doc in documents:
-        doc_id = str(doc["id"]).strip()
+        doc_id = str(doc.get("id") or "").strip()
         text = str(doc.get("text") or doc.get("content") or "").strip()
-        source = str(doc.get("source") or doc_id).strip()
+        source = str(doc.get("source") or "").strip() or doc_id
         if not doc_id or not text:
             raise ValueError("Each policy document must include non-empty 'id' and 'text'.")
         ids.append(doc_id)
@@ -128,7 +132,7 @@ def retrieve_policy(
 ) -> dict[str, Any]:
     """Query embedded ChromaDB for internal policies and update Session.state['policy_context']."""
     resolved_settings = settings or get_settings()
-    cleaned_query = query.strip() if isinstance(query, str) else ""
+    cleaned_query = redact_text(query.strip()) if isinstance(query, str) and query.strip() else ""
     policy_ctx = _load_policy_context(tool_context)
 
     if not cleaned_query:
@@ -178,7 +182,13 @@ def retrieve_policy(
         meta = raw_metas[idx] if idx < len(raw_metas) and raw_metas[idx] else {}
         fallback_id = str(raw_ids[idx]) if idx < len(raw_ids) else f"policy-{idx}"
         source = str(meta.get("source") or fallback_id)
-        distance = float(raw_distances[idx]) if idx < len(raw_distances) else 1.0
+        raw_dist = raw_distances[idx] if idx < len(raw_distances) else None
+        if raw_dist is None:
+            distance = 1.0
+        else:
+            distance = float(raw_dist)
+            if math.isnan(distance):
+                distance = 1.0
         score = round(max(0.0, min(1.0, 1.0 - distance)), 4)
 
         scores.append(score)
@@ -224,7 +234,8 @@ def evaluate_retrieval(
     if scores is not None:
         effective_scores = [float(s) for s in scores]
     elif tool_context is not None:
-        effective_scores = [float(s) for s in tool_context.state.get("_rag_last_scores", [])]
+        raw_scores = tool_context.state.get("_rag_last_scores") or []
+        effective_scores = [float(s) for s in raw_scores]
     else:
         effective_scores = []
 

@@ -10,6 +10,7 @@ dependencies = [
     "opentelemetry-sdk>=1.30.0",
     "aiosqlite>=0.20.0",
     "chromadb>=1.5.9",
+    "mcp>=1.0.0",
 ]
 
 [dependency-groups]

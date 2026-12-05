@@ -52,7 +52,7 @@ context:
 - `src/archguard/tools/__init__.py` -- Export RAG and MCP tool functions (create).
 - `src/archguard/tools/rag_tool.py` -- Implement `index_policies`, `retrieve_policy`, and `evaluate_retrieval` backed by embedded `chromadb.PersistentClient` updating `Session.state["policy_context"]` (create).
 - `src/archguard/tools/mcp_tools.py` -- Implement `get_mcp_toolset` (optional read-only `MCPToolset`) and `query_mcp_with_fallback` with timeout and graceful degradation (`AD-5`) (create).
-- `src/archguard/agent.py` -- Attach `[retrieve_policy, evaluate_retrieval, query_mcp_with_fallback]` (plus `get_mcp_toolset()` when configured) to `build_intake_agent` and update `_INTAKE_INSTRUCTION` (modify).
+- `src/archguard/agent.py` -- Attach `[retrieve_policy, evaluate_retrieval, query_mcp_with_fallback]` with bound `ArchGuardSettings` to `build_intake_agent` and update `_INTAKE_INSTRUCTION` (modify).
 - `tests/test_rag_and_mcp.py` -- Unit and integration tests covering every row in the I/O Matrix (`ChromaDB` hit, MCP fallback success, MCP timeout/error degradation, and OTel tracing with tool calls) (create).
 
 ## Tasks & Acceptance
@@ -91,3 +91,14 @@ context:
 **Commands:**
 - `uv run ruff check .` -- expected: exit 0, zero lint errors
 - `uv run pytest -q` -- expected: all Story 1.1 and Story 1.2 tests pass
+
+
+## Code Review
+
+### 2026-12-05 (PR #2)
+**Code review complete.** 0 `decision-needed`, 4 `patch`, 0 `defer`, 3 rejected.
+
+- [x] [Review][Patch] Redact outbound RAG and MCP query strings via `redact_text` (`INV-1`) [src/archguard/tools/rag_tool.py:130]
+- [x] [Review][Patch] Guard empty/`None` MCP responses, `fetch_` prefix, and `None` tool names in `_execute_mcp_query` / `query_mcp_with_fallback` [src/archguard/tools/mcp_tools.py:54]
+- [x] [Review][Patch] Guard `NaN`/`None` distances, `policy_context: None`, `_rag_last_scores: None`, and missing `id` in `rag_tool.py` [src/archguard/tools/rag_tool.py:90]
+- [x] [Review][Patch] Add tests for `get_mcp_toolset` configured construction, non-env `settings` propagation on RAG miss, outbound PII redaction, and empty MCP degradation [tests/test_rag_and_mcp.py:1]

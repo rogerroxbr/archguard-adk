@@ -505,3 +505,91 @@ async def test_non_env_settings_propagate_through_intake_agent_without_direct_mc
     policy_ctx = PolicyContext.model_validate(session.state["policy_context"])
     assert "policies/custom.md#L1" in policy_ctx.sources
     assert policy_ctx.mcp_fallback_used is False
+
+
+def test_get_mcp_toolset_configured_server_constructs_read_only_toolset() -> None:
+    toolset = get_mcp_toolset(
+        ArchGuardSettings(
+            mcp_server_command="echo",
+            mcp_server_args=["ok"],
+            mcp_timeout_seconds=2.5,
+        )
+    )
+    assert toolset is not None
+    assert callable(toolset.tool_filter)
+    assert toolset.tool_filter(SimpleNamespace(name="search_docs")) is True
+    assert toolset.tool_filter(SimpleNamespace(name="write_file")) is False
+
+
+async def test_non_env_settings_propagate_into_mcp_fallback_on_rag_miss(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ef = DeterministicHashEmbeddingFunction()
+    monkeypatch.setattr(rag_tool_module, "get_embedding_function", lambda: ef)
+
+    custom_settings = ArchGuardSettings(
+        chroma_persist_dir=(tmp_path / "custom_miss_chroma").as_posix(),
+        chroma_collection_name="custom_miss_collection",
+        session_db_url=f"sqlite+aiosqlite:///{(tmp_path / 'custom_miss.db').as_posix()}",
+        mcp_server_command="npx",
+        mcp_server_args=["-y", "@modelcontextprotocol/server-docs"],
+        mcp_timeout_seconds=0.25,
+    )
+
+    received_settings: list[ArchGuardSettings] = []
+
+    async def _capture_mcp(query: str, settings: ArchGuardSettings) -> dict[str, Any]:
+        del query
+        received_settings.append(settings)
+        return {
+            "matched_policies": ["External standard via custom settings."],
+            "sources": ["mcp://custom-settings/doc"],
+        }
+
+    monkeypatch.setattr(mcp_tools_module, "_execute_mcp_query", _capture_mcp)
+
+    fake_llm = _ToolCallingIntakeLlm(query="zero trust external standard")
+    agent = build_root_agent(settings=custom_settings, model=fake_llm)
+
+    session = await run_intake(
+        "Proposal needing external standard.",
+        session_id="sess-custom-mcp-001",
+        settings=custom_settings,
+        agent=agent,
+    )
+
+    assert len(received_settings) == 1
+    assert received_settings[0].mcp_server_command == "npx"
+    assert received_settings[0].mcp_timeout_seconds == 0.25
+    policy_ctx = PolicyContext.model_validate(session.state["policy_context"])
+    assert policy_ctx.mcp_fallback_used is True
+
+
+async def test_outbound_queries_redact_pii_and_empty_mcp_degrades_cleanly(
+    isolated_rag_env: ArchGuardSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del isolated_rag_env
+    seen_queries: list[str] = []
+
+    async def _capture_empty_mcp(query: str, settings: ArchGuardSettings) -> dict[str, Any]:
+        del settings
+        seen_queries.append(query)
+        return {"matched_policies": [], "sources": []}
+
+    monkeypatch.setattr(mcp_tools_module, "_execute_mcp_query", _capture_empty_mcp)
+
+    ctx = _FakeToolContext({"policy_context": None, "_rag_last_scores": None})
+    eval_res = evaluate_retrieval(tool_context=ctx)  # type: ignore[arg-type]
+    assert eval_res["sufficient"] is False
+
+    fb_res = await query_mcp_with_fallback(
+        "Policy for owner@corp.com CPF 123.456.789-01",
+        tool_context=ctx,  # type: ignore[arg-type]
+    )
+    assert len(seen_queries) == 1
+    assert "owner@corp.com" not in seen_queries[0]
+    assert "123.456.789-01" not in seen_queries[0]
+    assert fb_res["degraded"] is True
+    assert fb_res["mcp_fallback_used"] is False
