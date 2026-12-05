@@ -1,0 +1,100 @@
+"""ADK Runner, SQLite session persistence, input validation, and OTel tracing."""
+
+import time
+
+from google.adk.agents import BaseAgent
+from google.adk.runners import Runner
+from google.adk.sessions import DatabaseSessionService, Session
+from google.genai import types
+from opentelemetry import trace
+
+from archguard.agent import build_root_agent
+from archguard.config import ArchGuardSettings, get_settings
+
+_TRACER = trace.get_tracer("archguard.runner")
+
+
+def validate_proposal_input(proposal_text: str) -> str:
+    """Validate that proposal input is non-empty before invoking any LLM."""
+    if not isinstance(proposal_text, str) or not proposal_text.strip():
+        raise ValueError("Proposal input must be a non-empty string.")
+    return proposal_text
+
+
+def create_session_service(settings: ArchGuardSettings | None = None) -> DatabaseSessionService:
+    """Create a DatabaseSessionService backed by the configured database URL."""
+    resolved_settings = settings or get_settings()
+    try:
+        return DatabaseSessionService(db_url=resolved_settings.session_db_url)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Failed to initialize DatabaseSessionService for URL "
+            f"'{resolved_settings.session_db_url}': {exc}"
+        ) from exc
+
+
+def create_runner(
+    *,
+    agent: BaseAgent | None = None,
+    session_service: DatabaseSessionService | None = None,
+    app_name: str = "archguard",
+    settings: ArchGuardSettings | None = None,
+) -> Runner:
+    """Create an ADK Runner with auto_create_session enabled."""
+    resolved_session_service = session_service or create_session_service(settings=settings)
+    resolved_agent = agent or build_root_agent(settings=settings)
+    return Runner(
+        app_name=app_name,
+        agent=resolved_agent,
+        session_service=resolved_session_service,
+        auto_create_session=True,
+    )
+
+
+async def run_intake(
+    proposal_text: str,
+    *,
+    session_id: str,
+    user_id: str = "default_user",
+    app_name: str = "archguard",
+    settings: ArchGuardSettings | None = None,
+    session_service: DatabaseSessionService | None = None,
+    agent: BaseAgent | None = None,
+) -> Session | None:
+    """Validate input, execute intake via ADK Runner, and record OTel stage latency."""
+    validated_text = validate_proposal_input(proposal_text)
+    resolved_session_service = session_service or create_session_service(settings=settings)
+    runner = create_runner(
+        agent=agent,
+        session_service=resolved_session_service,
+        app_name=app_name,
+        settings=settings,
+    )
+
+    content = types.Content(
+        role="user",
+        parts=[types.Part.from_text(text=validated_text)],
+    )
+
+    start_time = time.perf_counter()
+    with _TRACER.start_as_current_span("archguard.intake") as span:
+        span.set_attribute("archguard.stage", "intake")
+        span.set_attribute("archguard.session_id", session_id)
+        span.set_attribute("archguard.input_length", len(validated_text))
+
+        try:
+            async for _ in runner.run_async(
+                user_id=user_id,
+                session_id=session_id,
+                new_message=content,
+            ):
+                pass
+        finally:
+            elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+            span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
+
+    return await resolved_session_service.get_session(
+        app_name=app_name,
+        user_id=user_id,
+        session_id=session_id,
+    )
