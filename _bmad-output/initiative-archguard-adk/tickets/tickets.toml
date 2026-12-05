@@ -1,0 +1,27 @@
+# ArchGuard ADK — Initiative Epics
+
+[[epic]]
+id = 1
+slug = "epic-core-intake-guardrails-rag"
+title = "Core Intake, Guardrails & RAG"
+description = "Proposta em Markdown/PDF entra no intake_and_research_agent com PII redigido antes do LLM e gera ProposalSpec e PolicyContext tipados via ChromaDB com fallback MCP."
+covers = ["CAP-1"]
+okrs = ["OKR-2", "OKR-3", "OKR-4"]
+
+[[epic]]
+id = 2
+slug = "epic-parallel-audit-adr-synthesis"
+title = "Parallel Audit & ADR Synthesis"
+description = "Três revisores especializados auditam em paralelo e o loop escritor/crítico refina o ADRDocument com riscos P0-P3 mitigados e fontes citadas em até 3 iterações."
+covers = ["CAP-2", "CAP-3"]
+okrs = ["OKR-1", "OKR-2", "OKR-4"]
+after = [{ epic = 1, needs = "ProposalSpec, PolicyContext, and redact_pii_before_model" }]
+
+[[epic]]
+id = 3
+slug = "epic-hitl-gate-fastapi-tea-evals"
+title = "HITL Gate, FastAPI & TEA Evals"
+description = "Publicação de ADR exige aprovação humana via endpoint REST com retomada de sessão, streaming FastAPI, Dockerfile e suíte adk eval (P0-P3) no CI."
+covers = ["CAP-4", "CAP-5"]
+okrs = ["OKR-1", "OKR-2", "OKR-3", "OKR-4"]
+after = [{ epic = 1, needs = "DatabaseSessionService and PII guardrail" }, { epic = 2, needs = "adr_draft (ADRDocument) and adr_synthesis_loop" }]

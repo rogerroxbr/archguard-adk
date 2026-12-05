@@ -1,0 +1,43 @@
+# Epic 3 — HITL Gate, FastAPI & TEA Evals
+
+[[entry]]
+id = 1
+type = "story"
+title = "HITL Approval Gate & FastAPI Streaming API"
+description = "An architect submits proposals via FastAPI SSE, pauses at require_architect_approval, and resumes via POST /sessions/{id}/approve to persist a versioned ADR in ArtifactService."
+verify = "publish_adr_artifact blocks when hitl_approved != True, POST /sessions/{id}/approve persists a versioned ADR, and the FastAPI Docker container serves SSE and session resume."
+covers = ["E03-REQ-01", "E03-REQ-02", "E03-REQ-03"]
+okrs = ["OKR-1", "OKR-4"]
+invariants = ["INV-1", "INV-2", "INV-3"]
+references = [
+  "architecture — _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md (AD-2, AD-6)"
+]
+context = [
+  "AGENTS.md",
+  "_bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md"
+]
+after = ["epic-core-intake-guardrails-rag", "epic-parallel-audit-adr-synthesis"]
+hitl = true
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Continuous TEA Eval Suite & CI Gates"
+description = "CI runs ruff, P0-P3 pytest suites, and adk eval against golden datasets enforcing response adherence >= 0.85 and tool_trajectory_avg_score >= 0.90."
+verify = "uv run pytest passes P0-P3 gates and adk eval meets >= 0.85 adherence and >= 0.90 tool trajectory on the golden dataset."
+covers = ["E03-REQ-04", "E03-REQ-05"]
+okrs = ["OKR-1", "OKR-2", "OKR-3", "OKR-4"]
+invariants = ["INV-1", "INV-2", "INV-4", "INV-5"]
+references = [
+  "architecture — _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md"
+]
+context = [
+  "AGENTS.md",
+  "_bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md"
+]
+after = [1, "epic-core-intake-guardrails-rag", "epic-parallel-audit-adr-synthesis"]
+hitl = false
+risk = "medium"
+refine = true

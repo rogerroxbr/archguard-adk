@@ -1,0 +1,43 @@
+# Epic 1 — Core Intake, Guardrails & RAG
+
+[[entry]]
+id = 1
+type = "story"
+title = "Safe Proposal Intake & PII Redaction"
+description = "A proposal in Markdown or extracted PDF enters intake_and_research_agent with PII masked before the LLM and writes a validated ProposalSpec to SQLite-backed Session.state."
+verify = "Synthetic proposals with CPFs, API keys, Bearer tokens, and emails are redacted before model calls, empty inputs fail fast, and valid inputs produce Session.state['proposal_spec']."
+covers = ["E01-REQ-01", "E01-REQ-02", "E01-REQ-03", "E01-REQ-04", "E01-REQ-05", "E01-REQ-08"]
+okrs = ["OKR-3", "OKR-4"]
+invariants = ["INV-1", "INV-3"]
+references = [
+  "architecture — _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md (AD-2, AD-3, AD-4)"
+]
+context = [
+  "AGENTS.md",
+  "_bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md"
+]
+after = []
+hitl = false
+risk = "high"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Local Policy RAG & Degraded MCP Fallback"
+description = "intake_and_research_agent retrieves internal policies from embedded ChromaDB, evaluates sufficiency, and falls back read-only to MCPToolset or records a gap on failure."
+verify = "retrieve_policy and evaluate_retrieval populate Session.state['policy_context'] with verifiable citations, and simulated MCPToolset timeouts degrade cleanly without inventing norms."
+covers = ["E01-REQ-06", "E01-REQ-07", "E01-REQ-08"]
+okrs = ["OKR-2", "OKR-4"]
+invariants = ["INV-1", "INV-3"]
+references = [
+  "architecture — _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md (AD-5)"
+]
+context = [
+  "AGENTS.md",
+  "_bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md"
+]
+after = [1]
+hitl = false
+risk = "medium"
+refine = true

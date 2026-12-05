@@ -1,0 +1,43 @@
+# Epic 2 — Parallel Audit & ADR Synthesis
+
+[[entry]]
+id = 1
+type = "story"
+title = "Parallel Specialist Review Squad"
+description = "parallel_review_squad runs architecture_reviewer, security_compliance_reviewer, and finops_reviewer concurrently with PII redaction and writes typed SpecialistReview outputs."
+verify = "Given a valid ProposalSpec and PolicyContext, parallel_review_squad populates arch_review, sec_review, and finops_review in Session.state using redact_pii_before_model."
+covers = ["E02-REQ-01", "E02-REQ-02", "E02-REQ-03", "E02-REQ-07"]
+okrs = ["OKR-1", "OKR-4"]
+invariants = ["INV-1", "INV-3"]
+references = [
+  "architecture — _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md (AD-1, AD-3, AD-4)"
+]
+context = [
+  "AGENTS.md",
+  "_bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md"
+]
+after = ["epic-core-intake-guardrails-rag"]
+hitl = false
+risk = "medium"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Evaluator-Optimizer ADR Synthesis Loop"
+description = "adr_synthesis_loop pairs adr_writer and quality_gate_critic in a bounded LoopAgent (max_iterations=3) to produce ADRDocument with grounded P0/P1 mitigations."
+verify = "Complete reviews produce a validated ADRDocument citing sources for P0/P1 risks, and incomplete inputs terminate deterministically at max_iterations=3."
+covers = ["E02-REQ-04", "E02-REQ-05", "E02-REQ-06", "E02-REQ-07"]
+okrs = ["OKR-1", "OKR-2", "OKR-4"]
+invariants = ["INV-3", "INV-4", "INV-5"]
+references = [
+  "architecture — _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md (AD-1, AD-3)"
+]
+context = [
+  "AGENTS.md",
+  "_bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md"
+]
+after = [1, "epic-core-intake-guardrails-rag"]
+hitl = false
+risk = "medium"
+refine = true
