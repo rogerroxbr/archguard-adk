@@ -1,0 +1,40 @@
+[project]
+name = "archguard-adk"
+version = "0.1.0"
+description = "Multi-agent technical proposal auditor built with Python and Google ADK"
+requires-python = ">=3.13"
+dependencies = [
+    "google-adk[db]>=2.15.1",
+    "pydantic>=2.14.3",
+    "pydantic-settings>=2.0.0",
+    "opentelemetry-sdk>=1.30.0",
+    "aiosqlite>=0.20.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/archguard"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = [".agents", "_bmad", "_bmad-output", "bmad"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
