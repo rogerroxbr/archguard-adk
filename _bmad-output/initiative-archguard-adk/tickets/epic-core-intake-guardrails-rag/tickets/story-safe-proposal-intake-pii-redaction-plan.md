@@ -3,7 +3,7 @@ title: 'Safe Proposal Intake & PII Redaction'
 type: feature
 ticket: '1'
 created: '2026-12-05'
-status: built
+status: done
 baseline_revision: '3950afed331104914d17a0ed502b1ee8d2844761'
 route: full
 route_source: auto
