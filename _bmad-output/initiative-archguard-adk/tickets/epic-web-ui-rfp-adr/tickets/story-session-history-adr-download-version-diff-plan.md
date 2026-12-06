@@ -3,7 +3,7 @@ title: 'Session History, ADR Download & Version Diff'
 type: feature
 ticket: '2'
 created: '2026-12-06'
-status: built
+status: done
 baseline_revision: '3f36ab5c68995d6e8cec628d3d4322ed0c89698b'
 route: full
 route_source: auto
