@@ -43,6 +43,7 @@ Tech Leads e Enterprise Architects submetem propostas técnicas e recebem ADRs e
 | CAP-3 | Síntese & Quality Gate (`ADRDocument` em loop limitado com crítico de grounding) | E02 | OKR-1, OKR-2, OKR-4 |
 | CAP-4 | Controle Humano & API (gate HITL em `publish_adr_artifact`, FastAPI SSE e persistência) | E03 | OKR-1 |
 | CAP-5 | Avaliabilidade Contínua (`adk eval` e testes P0–P3 no CI) | E03 | OKR-1, OKR-2, OKR-3 |
+| CAP-6 | Interface Web RFP/ADR (submissão, streaming SSE, revisão/aprovação HITL e histórico/download) | E04 | OKR-1, OKR-4 |
 
 ## Invariants
 
@@ -65,6 +66,7 @@ Tech Leads e Enterprise Architects submetem propostas técnicas e recebem ADRs e
 - Touch point: `ProposalSpec`, `PolicyContext` e `redact_pii_before_model` — consumidos por `E02` e `E03`; owner: `E01`.
 - Touch point: `SpecialistReview`, `ADRDocument` e `CriticVerdict` — consumidos por `E03`; owner: `E02`.
 - Touch point: `DatabaseSessionService`, `ArtifactService` e endpoint HITL — sustentam retomada de sessão; owner: `E03`.
+- Touch point: Web UI servida em `/` pelo FastAPI — consome `POST /sessions`, `GET /sessions/{id}`, `POST /sessions/{id}/approve` e `ArtifactService`; owner: `E04`.
 
 ## References
 

@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from google.adk.agents import BaseAgent
 from google.adk.artifacts import BaseArtifactService
 from google.adk.events import Event, EventActions
@@ -19,6 +19,7 @@ from google.genai import types
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from archguard.agent import build_adr_publisher_agent, build_root_agent
+from archguard.api.ui import render_web_ui_html
 from archguard.config import ArchGuardSettings, get_settings
 from archguard.logging import log_event
 from archguard.runner import (
@@ -180,6 +181,10 @@ def create_app(
             model=model,
             model_fast=model_fast,
         )
+
+    @fastapi_app.get("/", response_class=HTMLResponse)
+    async def web_ui() -> HTMLResponse:
+        return HTMLResponse(content=render_web_ui_html())
 
     @fastapi_app.get("/health")
     async def health() -> dict[str, str]:
