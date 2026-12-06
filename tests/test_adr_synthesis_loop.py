@@ -591,8 +591,11 @@ def test_enforce_critic_grounding_edge_cases_and_json_string_state() -> None:
 
 async def test_run_traced_stage_records_error_and_closes_generator_on_cancellation(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     import asyncio
+    import json
+    import logging
     from types import SimpleNamespace
 
     exporter = InMemorySpanExporter()
@@ -615,17 +618,23 @@ async def test_run_traced_stage_records_error_and_closes_generator_on_cancellati
             closed = True
 
     ctx = SimpleNamespace(session=SimpleNamespace(id="sess-cancel"))
-    with pytest.raises(asyncio.CancelledError):
-        async for _ in agent_module._run_traced_stage(
-            ctx=ctx,  # type: ignore[arg-type]
-            span_name="archguard.adr_synthesis",
-            stage="adr_synthesis",
-            events=_cancellable_events(),  # type: ignore[arg-type]
-        ):
-            pass
+    with caplog.at_level(logging.ERROR, logger="archguard.agent"):
+        with pytest.raises(asyncio.CancelledError):
+            async for _ in agent_module._run_traced_stage(
+                ctx=ctx,  # type: ignore[arg-type]
+                span_name="archguard.adr_synthesis",
+                stage="adr_synthesis",
+                events=_cancellable_events(),  # type: ignore[arg-type]
+            ):
+                pass
 
     assert closed is True
     spans = [s for s in exporter.get_finished_spans() if s.name == "archguard.adr_synthesis"]
     assert len(spans) == 1
     assert spans[0].status.status_code == StatusCode.ERROR
     assert isinstance(spans[0].attributes["archguard.duration_ms"], float)
+    error_logs = [json.loads(r.message) for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(error_logs) == 1
+    assert error_logs[0]["event"] == "stage.failed"
+    assert error_logs[0]["trace_id"] == format(spans[0].context.trace_id, "032x")
+    assert error_logs[0]["span_id"] == format(spans[0].context.span_id, "016x")

@@ -1,12 +1,16 @@
 """Versioned ADR artifact publisher tool backed by ADK ArtifactService."""
 
+import logging
 from pathlib import Path
 from typing import Any
 
 from google.adk.tools import ToolContext
 from google.genai import types
 
+from archguard.logging import log_event
 from archguard.schemas import ADRDocument, validate_state_model
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def render_adr_markdown(adr: ADRDocument) -> str:
@@ -106,6 +110,13 @@ async def publish_adr_artifact(
         "filename": resolved_filename,
         "version": version,
     }
+    log_event(
+        _LOGGER,
+        "adr.published",
+        filename=resolved_filename,
+        version=version,
+        size_bytes=len(markdown_payload),
+    )
     return {
         "status": "published",
         "filename": resolved_filename,

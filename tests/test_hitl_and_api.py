@@ -406,7 +406,63 @@ def test_sse_stream_emits_error_event_when_runner_raises(tmp_path: Path) -> None
         assert "event: session_started" in sse_payload
         assert "event: error" in sse_payload
         assert '"code": "stream_error"' in sse_payload
+        assert '"error_type": "RuntimeError"' in sse_payload
         assert "event: completed" not in sse_payload
+
+        nonstream_err = client.post(
+            "/sessions",
+            json={
+                "session_id": "sess-nonstream-fail",
+                "proposal_text": "Valid proposal text.",
+                "stream": False,
+            },
+        )
+        assert nonstream_err.status_code == 500
+        err_body = nonstream_err.json()
+        assert err_body["code"] == "audit_failed"
+        assert err_body["details"] == {"error_type": "RuntimeError"}
+
+
+def test_approve_returns_502_with_error_type_when_publisher_raises(tmp_path: Path) -> None:
+    class _FailingPublisherLlm(BaseLlm):
+        model: str = "fake-fail-pub"
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            del llm_request, stream
+            raise ValueError("Publisher model crash")
+            yield  # pragma: no cover
+
+    settings = _make_settings(tmp_path)
+    app = create_app(
+        settings=settings,
+        model=_HitlWorkflowFakeLlm(),
+        publisher_agent_factory=lambda: build_adr_publisher_agent(
+            settings=settings,
+            model=_FailingPublisherLlm(),
+        ),
+    )
+    with TestClient(app) as client:
+        create_resp = client.post(
+            "/sessions",
+            json={
+                "session_id": "sess-pub-crash",
+                "user_id": "architect-1",
+                "proposal_text": "Proposal text.",
+                "stream": False,
+            },
+        )
+        assert create_resp.status_code == 200
+
+        approve_resp = client.post(
+            "/sessions/sess-pub-crash/approve",
+            json={"user_id": "architect-1"},
+        )
+        assert approve_resp.status_code == 502
+        body = approve_resp.json()
+        assert body["code"] == "publish_failed"
+        assert body["details"] == {"error_type": "ValueError"}
 
 
 async def test_approve_returns_409_when_adr_draft_missing(tmp_path: Path) -> None:

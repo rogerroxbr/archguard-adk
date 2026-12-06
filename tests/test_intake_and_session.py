@@ -65,6 +65,12 @@ def test_orchestrator_structure_and_guardrail_attachment() -> None:
 def test_settings_resolve_from_env_and_reject_blank_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("ARCHGUARD_MODEL_FAST", raising=False)
+    monkeypatch.delenv("ARCHGUARD_MODEL_REASONING", raising=False)
+    defaults = ArchGuardSettings(_env_file=None)
+    assert defaults.model_fast == "gemini-3.5-flash-lite"
+    assert defaults.model_reasoning == "gemini-3.5-flash-lite"
+
     monkeypatch.setenv("ARCHGUARD_MODEL_FAST", "gemini-2.5-flash-lite")
     monkeypatch.setenv("ARCHGUARD_MODEL_REASONING", "gemini-2.5-pro-preview")
     settings = ArchGuardSettings()
