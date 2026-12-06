@@ -94,3 +94,26 @@ context:
 - `uv run ruff check .` -- expected: exit 0, zero lint errors
 - `uv run pytest -q` -- expected: all E01, E02, and Story 3.1 tests pass
 - `docker build -t archguard-adk:test .` -- expected: image builds cleanly (if Docker daemon is available; otherwise verify `Dockerfile` syntax and `uvicorn` app import offline)
+
+## Code Review
+
+### 2026-12-06
+
+**Code review complete.** 0 `decision-needed`, 10 `patch`, 0 `defer`, 4 rejected.
+
+- [x] [Review][Patch] Unsanitized `filename` allows path traversal or `None` crash in `publish_adr_artifact` [src/archguard/tools/adr_publisher.py:73]
+- [x] [Review][Patch] Non-streaming `POST /sessions` (`stream=False`) response path is untested [src/archguard/api/app.py:227]
+- [x] [Review][Patch] Custom `filename` override via `target_artifact_filename` is untested [tests/test_hitl_and_api.py]
+- [x] [Review][Patch] Persisted ADR artifact content and `Accepted` status transition are not verified [tests/test_hitl_and_api.py]
+- [x] [Review][Patch] Orphaned `hitl_approved=True` and stale `published_artifact` on failed/skipped publish [src/archguard/api/app.py:390]
+- [x] [Review][Patch] Unhandled exceptions in non-streaming `POST /sessions` and `POST /sessions/{id}/approve` [src/archguard/api/app.py:227]
+- [x] [Review][Patch] Inconsistent whitespace validation on `user_id` across session endpoints [src/archguard/api/app.py:303]
+- [x] [Review][Patch] Container hardening in `Dockerfile` (non-root user, pinned `uv`, `HEALTHCHECK`, direct `uvicorn`) [Dockerfile:9]
+- [x] [Review][Patch] Inconsistent `session_status` default between `POST /sessions` and `GET /sessions/{id}` [src/archguard/api/app.py:322]
+- [x] [Review][Patch] Missing SSE anti-buffering headers (`Cache-Control: no-cache`, `X-Accel-Buffering: no`) [src/archguard/api/app.py:296]
+
+#### Rejected
+- **R7 (low):** `hitl_approved_by` / `hitl_comment` stored in `Session.state` — intentional audit trail metadata; not required in `adr.md` or `GET /sessions/{id}`.
+- **R8 (low):** Missing `GET /sessions/{id}/artifact` download endpoint — unrequested public API surface beyond `E03-REQ-02`/`E03-REQ-03`.
+- **R9 (false):** Missing auth/SSO on session endpoints — explicit non-goal (`Non-goal: SSO corporativo completo (v2+)`) in `epic-hitl-gate-fastapi-tea-evals.md`.
+- **R15 (false):** Intent-alignment surface notes (`docker build` offline, `adk eval` in Story `3.2`, C1 design) — descriptive / out of scope for Story `3.1`.

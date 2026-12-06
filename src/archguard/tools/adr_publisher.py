@@ -1,5 +1,6 @@
 """Versioned ADR artifact publisher tool backed by ADK ArtifactService."""
 
+from pathlib import Path
 from typing import Any
 
 from google.adk.tools import ToolContext
@@ -54,6 +55,19 @@ def render_adr_markdown(adr: ADRDocument) -> str:
     return "\n".join(lines)
 
 
+def _sanitize_artifact_filename(raw_filename: object, *, default: str = "adr.md") -> str:
+    if not isinstance(raw_filename, str):
+        return default
+    candidate = raw_filename.strip()
+    if not candidate:
+        return default
+    if "/" in candidate or "\\" in candidate or candidate in {".", ".."}:
+        raise ValueError("filename must be a plain file name without path separators.")
+    if Path(candidate).name != candidate:
+        raise ValueError("filename must be a plain file name without path traversal.")
+    return candidate
+
+
 async def publish_adr_artifact(
     tool_context: ToolContext,
     filename: str = "adr.md",
@@ -71,10 +85,14 @@ async def publish_adr_artifact(
     adr_draft = validate_state_model(raw_adr, ADRDocument)
     accepted_adr = adr_draft.model_copy(update={"status": "Accepted"})
     state_filename = tool_context.state.get("target_artifact_filename")
-    if filename == "adr.md" and isinstance(state_filename, str) and state_filename.strip():
-        resolved_filename = state_filename.strip()
+    if (
+        (filename is None or filename == "adr.md")
+        and isinstance(state_filename, str)
+        and state_filename.strip()
+    ):
+        resolved_filename = _sanitize_artifact_filename(state_filename)
     else:
-        resolved_filename = filename.strip() or "adr.md"
+        resolved_filename = _sanitize_artifact_filename(filename)
     markdown_payload = render_adr_markdown(accepted_adr).encode("utf-8")
 
     version = await tool_context.save_artifact(

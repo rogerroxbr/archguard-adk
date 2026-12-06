@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from google.adk.agents import BaseAgent
@@ -14,7 +15,7 @@ from google.adk.artifacts import BaseArtifactService
 from google.adk.events import Event, EventActions
 from google.adk.sessions import DatabaseSessionService
 from google.genai import types
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from archguard.agent import build_adr_publisher_agent, build_root_agent
 from archguard.config import ArchGuardSettings, get_settings
@@ -52,6 +53,14 @@ class ApproveSessionRequest(BaseModel):
     filename: str = Field(default="adr.md", min_length=1, description="Target ADR artifact name.")
     approved_by: str | None = Field(default=None, description="Optional approver identifier.")
     comment: str | None = Field(default=None, description="Optional approval note.")
+
+    @field_validator("filename")
+    @classmethod
+    def _validate_filename(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped or "/" in stripped or "\\" in stripped or stripped in {".", ".."}:
+            raise ValueError("filename must be a plain file name without path separators.")
+        return stripped
 
 
 class _ApiError(Exception):
@@ -145,7 +154,7 @@ def create_app(
             code="validation_error",
             message="Invalid request payload.",
             session_id=request.path_params.get("session_id"),
-            details=exc.errors(),
+            details=jsonable_encoder(exc.errors()),
         )
         return JSONResponse(status_code=422, content=envelope.model_dump())
 
@@ -225,12 +234,20 @@ def create_app(
         )
 
         if not payload.stream:
-            async for _ in runner.run_async(
-                user_id=user_id,
-                session_id=session_id,
-                new_message=content,
-            ):
-                pass
+            try:
+                async for _ in runner.run_async(
+                    user_id=user_id,
+                    session_id=session_id,
+                    new_message=content,
+                ):
+                    pass
+            except Exception as exc:
+                raise _ApiError(
+                    status_code=500,
+                    code="audit_failed",
+                    message="Audit execution failed.",
+                    session_id=session_id,
+                ) from exc
             session = await active_session_service.get_session(
                 app_name=app_name,
                 user_id=user_id,
@@ -297,16 +314,28 @@ def create_app(
                 },
             )
 
-        return StreamingResponse(_event_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @fastapi_app.get("/sessions/{session_id}")
     async def get_audit_session(
         session_id: str,
         user_id: str = Query(default="default_user", min_length=1),
     ) -> dict[str, Any]:
+        resolved_user_id = user_id.strip()
+        if not resolved_user_id:
+            raise _ApiError(
+                status_code=422,
+                code="invalid_user_id",
+                message="user_id must not be empty.",
+                session_id=session_id,
+            )
         session = await _get_session_service().get_session(
             app_name=app_name,
-            user_id=user_id,
+            user_id=resolved_user_id,
             session_id=session_id,
         )
         if session is None:
@@ -317,10 +346,11 @@ def create_app(
                 session_id=session_id,
             )
 
+        default_status = "awaiting_hitl" if "adr_draft" in session.state else "in_progress"
         return {
             "session_id": session.id,
             "user_id": session.user_id,
-            "session_status": session.state.get("session_status", "in_progress"),
+            "session_status": session.state.get("session_status", default_status),
             "hitl_approved": session.state.get("hitl_approved") is True,
             "has_adr_draft": "adr_draft" in session.state,
             "adr_draft": session.state.get("adr_draft"),
@@ -333,11 +363,19 @@ def create_app(
         body: ApproveSessionRequest | None = None,
     ) -> dict[str, Any]:
         resolved_body = body or ApproveSessionRequest()
+        resolved_user_id = resolved_body.user_id.strip()
+        if not resolved_user_id:
+            raise _ApiError(
+                status_code=422,
+                code="invalid_user_id",
+                message="user_id must not be empty.",
+                session_id=session_id,
+            )
         active_session_service = _get_session_service()
         active_artifact_service = _get_artifact_service()
         session = await active_session_service.get_session(
             app_name=app_name,
-            user_id=resolved_body.user_id,
+            user_id=resolved_user_id,
             session_id=session_id,
         )
         if session is None:
@@ -368,6 +406,7 @@ def create_app(
                 details=exc.errors(),
             ) from exc
 
+        prior_artifact = session.state.get("published_artifact")
         state_delta: dict[str, Any] = {
             "hitl_approved": True,
             "target_artifact_filename": resolved_body.filename,
@@ -384,6 +423,25 @@ def create_app(
         )
         await active_session_service.append_event(session=session, event=approval_event)
 
+        async def _rollback_approval() -> None:
+            latest_session = await active_session_service.get_session(
+                app_name=app_name,
+                user_id=resolved_user_id,
+                session_id=session_id,
+            )
+            if latest_session is None:
+                return
+            rollback_event = Event(
+                invocation_id=f"hitl-rollback-{uuid.uuid4().hex[:12]}",
+                author="system",
+                actions=EventActions(
+                    state_delta={"hitl_approved": False, "session_status": "publish_failed"}
+                ),
+            )
+            await active_session_service.append_event(
+                session=latest_session, event=rollback_event
+            )
+
         publisher_runner = create_runner(
             agent=_build_publisher(),
             session_service=active_session_service,
@@ -399,16 +457,25 @@ def create_app(
                 )
             ],
         )
-        async for _ in publisher_runner.run_async(
-            user_id=resolved_body.user_id,
-            session_id=session_id,
-            new_message=approve_message,
-        ):
-            pass
+        try:
+            async for _ in publisher_runner.run_async(
+                user_id=resolved_user_id,
+                session_id=session_id,
+                new_message=approve_message,
+            ):
+                pass
+        except Exception as exc:
+            await _rollback_approval()
+            raise _ApiError(
+                status_code=502,
+                code="publish_failed",
+                message="ADR publisher failed during approval.",
+                session_id=session_id,
+            ) from exc
 
         updated_session = await active_session_service.get_session(
             app_name=app_name,
-            user_id=resolved_body.user_id,
+            user_id=resolved_user_id,
             session_id=session_id,
         )
         if updated_session is None:
@@ -420,11 +487,14 @@ def create_app(
             )
 
         published_artifact = updated_session.state.get("published_artifact")
-        if published_artifact is None:
+        if published_artifact is None or (
+            prior_artifact is not None and published_artifact == prior_artifact
+        ):
+            await _rollback_approval()
             raise _ApiError(
                 status_code=502,
                 code="publish_failed",
-                message="ADR publisher did not persist an artifact.",
+                message="ADR publisher did not persist a new artifact.",
                 session_id=session_id,
             )
 

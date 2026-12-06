@@ -1,4 +1,4 @@
-"""Offline P0/P1 tests for HITL approval gate, ArtifactService, and FastAPI SSE API."""
+﻿"""Offline P0/P1 tests for HITL approval gate, ArtifactService, and FastAPI SSE API."""
 
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -399,6 +399,8 @@ def test_sse_stream_emits_error_event_when_runner_raises(tmp_path: Path) -> None
             json={"session_id": "sess-stream-fail", "proposal_text": "Valid proposal text."},
         ) as sse_resp:
             assert sse_resp.status_code == 200
+            assert sse_resp.headers.get("cache-control") == "no-cache"
+            assert sse_resp.headers.get("x-accel-buffering") == "no"
             sse_payload = "".join(sse_resp.iter_text())
 
         assert "event: session_started" in sse_payload
@@ -444,3 +446,186 @@ async def test_approve_returns_409_when_adr_draft_missing(tmp_path: Path) -> Non
             assert body["session_id"] == "sess-no-draft"
     finally:
         await session_service.db_engine.dispose()
+
+
+def test_non_streaming_session_validation_and_custom_filename_content(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    artifact_service = create_artifact_service(settings=settings)
+    fake_llm = _HitlWorkflowFakeLlm()
+    app = create_app(settings=settings, artifact_service=artifact_service, model=fake_llm)
+
+    with TestClient(app) as client:
+        # Non-streaming POST /sessions (stream=False)
+        resp = client.post(
+            "/sessions",
+            json={
+                "session_id": "sess-nonstream",
+                "user_id": "architect-2",
+                "proposal_text": "Non-streaming proposal.",
+                "stream": False,
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["session_id"] == "sess-nonstream"
+        assert body["session_status"] == "awaiting_hitl"
+        assert body["hitl_approved"] is False
+        assert body["has_adr_draft"] is True
+
+        # Whitespace user_id -> 422 invalid_user_id on GET and POST /approve
+        ws_get = client.get("/sessions/sess-nonstream", params={"user_id": "   "})
+        assert ws_get.status_code == 422
+        assert ws_get.json()["code"] == "invalid_user_id"
+
+        ws_approve = client.post(
+            "/sessions/sess-nonstream/approve",
+            json={"user_id": "   "},
+        )
+        assert ws_approve.status_code == 422
+        assert ws_approve.json()["code"] == "invalid_user_id"
+
+        # Path traversal filename -> 422 validation_error
+        traversal_resp = client.post(
+            "/sessions/sess-nonstream/approve",
+            json={"user_id": "architect-2", "filename": "../escape.md"},
+        )
+        assert traversal_resp.status_code == 422
+        assert traversal_resp.json()["code"] == "validation_error"
+
+        # Custom filename override via target_artifact_filename when LLM passes default adr.md
+        approve_resp = client.post(
+            "/sessions/sess-nonstream/approve",
+            json={"user_id": "architect-2", "filename": "custom-adr.md"},
+        )
+        assert approve_resp.status_code == 200
+        assert approve_resp.json()["published_artifact"] == {
+            "filename": "custom-adr.md",
+            "version": 0,
+        }
+
+        get_after = client.get("/sessions/sess-nonstream", params={"user_id": "architect-2"})
+        assert get_after.status_code == 200
+        assert get_after.json()["adr_draft"]["status"] == "Accepted"
+
+    import asyncio
+
+    loaded = asyncio.run(
+        artifact_service.load_artifact(
+            app_name="archguard",
+            user_id="architect-2",
+            session_id="sess-nonstream",
+            filename="custom-adr.md",
+            version=0,
+        )
+    )
+    assert loaded is not None
+    assert loaded.inline_data is not None
+    assert loaded.inline_data.mime_type == "text/markdown"
+    md_text = loaded.inline_data.data.decode("utf-8")
+    assert "# ADR-001: Event-Driven Payments" in md_text
+    assert "**Status:** Accepted" in md_text
+
+
+async def test_publish_adr_artifact_rejects_path_traversal_and_handles_none_filename() -> None:
+    saved: list[tuple[str, bytes]] = []
+
+    class _FakeToolContext:
+        def __init__(self, state: dict[str, Any]) -> None:
+            self.state = state
+
+        async def save_artifact(
+            self,
+            filename: str,
+            artifact: types.Part,
+            custom_metadata: dict[str, Any] | None = None,
+        ) -> int:
+            del custom_metadata
+            saved.append((filename, artifact.inline_data.data if artifact.inline_data else b""))
+            return 0
+
+    ctx_bad = _FakeToolContext(
+        state={"hitl_approved": True, "adr_draft": _sample_adr().model_dump()}
+    )
+    with pytest.raises(ValueError, match="path"):
+        await publish_adr_artifact(ctx_bad, filename="../evil.md")  # type: ignore[arg-type]
+
+    ctx_none = _FakeToolContext(
+        state={"hitl_approved": True, "adr_draft": _sample_adr().model_dump()}
+    )
+    res = await publish_adr_artifact(ctx_none, filename=None)  # type: ignore[arg-type]
+    assert res["filename"] == "adr.md"
+    assert saved[0][0] == "adr.md"
+
+
+def test_reapprove_rolls_back_and_returns_502_when_llm_skips_publish(tmp_path: Path) -> None:
+    class _SkipReapproveLlm(BaseLlm):
+        model: str = "fake-skip-reapprove"
+        calls: int = 0
+
+        async def generate_content_async(
+            self, llm_request: LlmRequest, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse]:
+            del stream
+            self.calls += 1
+            last_parts = (llm_request.contents[-1].parts or []) if llm_request.contents else []
+            if self.calls == 1 and not any(p.function_response for p in last_parts):
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[
+                            types.Part.from_function_call(
+                                name="publish_adr_artifact",
+                                args={"filename": "adr.md"},
+                            )
+                        ],
+                    )
+                )
+                return
+            yield LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Skipped tool call.")],
+                )
+            )
+
+    settings = _make_settings(tmp_path)
+    fake_llm = _HitlWorkflowFakeLlm()
+    skip_llm = _SkipReapproveLlm()
+
+    app = create_app(
+        settings=settings,
+        model=fake_llm,
+        publisher_agent_factory=lambda: build_adr_publisher_agent(
+            settings=settings,
+            model=skip_llm,
+        ),
+    )
+    with TestClient(app) as client:
+        resp = client.post(
+            "/sessions",
+            json={
+                "session_id": "sess-reapprove-stale",
+                "user_id": "architect-1",
+                "proposal_text": "Proposal text.",
+                "stream": False,
+            },
+        )
+        assert resp.status_code == 200
+
+        first = client.post(
+            "/sessions/sess-reapprove-stale/approve",
+            json={"user_id": "architect-1"},
+        )
+        assert first.status_code == 200
+
+        second = client.post(
+            "/sessions/sess-reapprove-stale/approve",
+            json={"user_id": "architect-1"},
+        )
+        assert second.status_code == 502
+        assert second.json()["code"] == "publish_failed"
+
+        after = client.get("/sessions/sess-reapprove-stale", params={"user_id": "architect-1"})
+        assert after.status_code == 200
+        assert after.json()["hitl_approved"] is False
+        assert after.json()["session_status"] == "publish_failed"
