@@ -3,7 +3,7 @@ title: 'RFP Submission, SSE Stream & HITL Review UI'
 type: feature
 ticket: '1'
 created: '2026-12-06'
-status: built
+status: done
 baseline_revision: '4e1f05ad8efc3cc81b1a63367e9837c64b00f0ab'
 route: full
 route_source: auto
