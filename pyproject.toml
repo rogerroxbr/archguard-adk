@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Multi-agent technical proposal auditor built with Python and Google ADK"
 requires-python = ">=3.13"
 dependencies = [
-    "google-adk[db]>=2.15.1",
+    "google-adk[db,eval]>=2.15.1",
     "pydantic>=2.14.3",
     "pydantic-settings>=2.0.0",
     "opentelemetry-sdk>=1.30.0",
