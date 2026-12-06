@@ -65,3 +65,24 @@ context:
 
 - `uv run ruff check .`
 - `uv run pytest -q`
+
+## Code Review
+
+### 2026-12-06
+
+> **Code review complete.** 0 `decision-needed`, 10 `patch`, 0 `defer`, 2 rejected.
+
+- [x] [Review][Patch] Non-Latin-1 characters in filename cause 500 `UnicodeEncodeError` in Starlette headers [src/archguard/api/app.py:54]
+- [x] [Review][Patch] Non-UTF-8 `inline_data.data` in `get_session_artifact` causes unhandled 500 `UnicodeDecodeError` [src/archguard/api/app.py:558]
+- [x] [Review][Patch] `compareVersionsBtn` throws generic error instead of parsing `ErrorEnvelope` and leaves stale `#diff-output` visible [src/archguard/api/ui.py:1015]
+- [x] [Review][Patch] Missing `currentSessionId` in-flight guard in `refreshArtifactVersions` and `compareVersionsBtn` [src/archguard/api/ui.py:661]
+- [x] [Review][Patch] `GET /sessions` summary fields, `last_update_time` descending sort, and `user_id` isolation are unverified [tests/test_web_ui.py:321]
+- [x] [Review][Patch] `GET /sessions/{session_id}/artifact` custom filename fallback from `published_artifact` is unverified [tests/test_web_ui.py:371]
+- [x] [Review][Patch] Whitespace `user_id` (`422 invalid_user_id`) on `GET /sessions` and `GET /sessions/{id}/artifact` is unverified [tests/test_web_ui.py:404]
+- [x] [Review][Patch] Web UI history/diff JS runtime behavior and `X-Artifact-*` headers are unverified [tests/test_web_ui.py:268]
+- [x] [Review][Patch] Duplicated `user_id.strip()` validation and `default_status` computation across 3 endpoints [src/archguard/api/app.py:390]
+- [x] [Review][Patch] Minor UI polish: sync `userIdInput.value` on history click, `await refreshArtifactVersions`, and disable `#compare-versions-btn` when `< 2` versions [src/archguard/api/ui.py:740]
+
+#### Rejected
+- `R6` (`low`): `computeLineDiff` `O(m * n)` DP table — ADR Markdown documents are small structured texts; adding Myers/fallback logic adds unnecessary complexity.
+- `R20` (`false`): `ApproveSessionRequest._validate_filename` tightening — blocking `"` and ASCII control characters in `Content-Disposition` filenames is a security fix, not a contract break.

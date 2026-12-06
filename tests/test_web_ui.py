@@ -1,9 +1,14 @@
 """Offline tests for the ArchGuard Web UI and its backing REST/SSE endpoints."""
 
 import json
+import os
+import re
+import shutil
+import subprocess
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from google.adk.models import LlmRequest, LlmResponse
 from google.adk.models.base_llm import BaseLlm
@@ -324,8 +329,20 @@ def test_session_history_and_versioned_artifact_download(tmp_path: Path) -> None
         assert history_data["user_id"] == "architect_hist"
         listed_ids = {item["session_id"] for item in history_data["sessions"]}
         assert listed_ids == {"sess-hist-1", "sess-hist-2"}
+        timestamps = [float(item["last_update_time"] or 0.0) for item in history_data["sessions"]]
+        assert timestamps == sorted(timestamps, reverse=True)
+        by_id = {item["session_id"]: item for item in history_data["sessions"]}
+        assert by_id["sess-hist-1"]["session_status"] == "awaiting_hitl"
+        assert by_id["sess-hist-1"]["hitl_approved"] is False
+        assert by_id["sess-hist-1"]["has_adr_draft"] is True
+        assert by_id["sess-hist-1"]["adr_title"] == _xss_sample_adr().title
+        assert by_id["sess-hist-1"]["published_artifact"] is None
         # INV-1: raw proposal text must not leak in session summary listing
         assert "sensitive-raw-token-abc" not in history_res.text
+
+        other_history = client.get("/sessions", params={"user_id": "other_user"})
+        assert other_history.status_code == 200
+        assert other_history.json()["sessions"] == []
 
         # Publish version 0
         approve_v0 = client.post(
@@ -389,6 +406,8 @@ def test_session_history_and_versioned_artifact_download(tmp_path: Path) -> None
             params={"user_id": "architect_hist", "version": 1},
         )
         assert v1_res.status_code == 200
+        assert v1_res.headers["x-artifact-filename"] == "adr.md"
+        assert v1_res.headers["x-artifact-versions"] == "0,1"
         assert "ADR-002: Updated Event-Driven Payments" in v1_res.text
         assert v0_res.text != v1_res.text
 
@@ -400,11 +419,58 @@ def test_session_history_and_versioned_artifact_download(tmp_path: Path) -> None
         assert latest_res.status_code == 200
         assert latest_res.text == v1_res.text
 
+        # Re-query GET /sessions after approval to verify completed summary fields
+        post_history = client.get("/sessions", params={"user_id": "architect_hist"}).json()
+        post_by_id = {item["session_id"]: item for item in post_history["sessions"]}
+        assert post_by_id["sess-hist-1"]["session_status"] == "completed"
+        assert post_by_id["sess-hist-1"]["hitl_approved"] is True
+        assert post_by_id["sess-hist-1"]["published_artifact"] == {
+            "filename": "adr.md",
+            "version": 1,
+        }
+
+        # Custom filename fallback from published_artifact when ?filename is omitted
+        custom_approve = client.post(
+            "/sessions/sess-hist-2/approve",
+            json={"user_id": "architect_hist", "filename": "custom-adr.md"},
+        )
+        assert custom_approve.status_code == 200
+        custom_versions = client.get(
+            "/sessions/sess-hist-2/artifact",
+            params={"user_id": "architect_hist", "list_versions": "true"},
+        )
+        assert custom_versions.status_code == 200
+        assert custom_versions.json()["filename"] == "custom-adr.md"
+        custom_download = client.get(
+            "/sessions/sess-hist-2/artifact",
+            params={"user_id": "architect_hist"},
+        )
+        assert custom_download.status_code == 200
+        assert 'filename="custom-adr.md"' in custom_download.headers["content-disposition"]
+
 
 def test_session_history_and_artifact_error_envelopes(tmp_path: Path) -> None:
-    app = create_app(settings=_make_settings(tmp_path), model=_WebUiFakeLlm())
+    import asyncio
+
+    from archguard.runner import create_artifact_service
+
+    settings = _make_settings(tmp_path)
+    artifact_service = create_artifact_service(settings=settings)
+    app = create_app(
+        settings=settings,
+        artifact_service=artifact_service,
+        model=_WebUiFakeLlm(),
+    )
 
     with TestClient(app) as client:
+        blank_list_user = client.get("/sessions", params={"user_id": "   "})
+        assert blank_list_user.status_code == 422
+        assert blank_list_user.json()["code"] == "invalid_user_id"
+
+        blank_art_user = client.get("/sessions/sess-no-art/artifact", params={"user_id": "   "})
+        assert blank_art_user.status_code == 422
+        assert blank_art_user.json()["code"] == "invalid_user_id"
+
         missing_sess = client.get("/sessions/no-such-session/artifact")
         assert missing_sess.status_code == 404
         assert missing_sess.json()["code"] == "session_not_found"
@@ -441,6 +507,13 @@ def test_session_history_and_artifact_error_envelopes(tmp_path: Path) -> None:
         assert quoted_filename.status_code == 422
         assert quoted_filename.json()["code"] == "invalid_filename"
 
+        unicode_filename = client.get(
+            "/sessions/sess-no-art/artifact",
+            params={"user_id": "architect_err", "filename": "adr\u2014v1.md"},
+        )
+        assert unicode_filename.status_code == 422
+        assert unicode_filename.json()["code"] == "invalid_filename"
+
         approve_res = client.post(
             "/sessions/sess-no-art/approve",
             json={"user_id": "architect_err", "filename": "adr.md"},
@@ -453,3 +526,156 @@ def test_session_history_and_artifact_error_envelopes(tmp_path: Path) -> None:
         )
         assert missing_ver.status_code == 404
         assert missing_ver.json()["code"] == "artifact_version_not_found"
+
+        async def _save_invalid_utf8() -> None:
+            await artifact_service.save_artifact(
+                app_name="archguard",
+                user_id="architect_err",
+                session_id="sess-no-art",
+                filename="bad-bytes.md",
+                artifact=types.Part(
+                    inline_data=types.Blob(mime_type="text/markdown", data=b"\xff\xfe\xfd")
+                ),
+            )
+
+        asyncio.run(_save_invalid_utf8())
+        invalid_utf8 = client.get(
+            "/sessions/sess-no-art/artifact",
+            params={"user_id": "architect_err", "filename": "bad-bytes.md"},
+        )
+        assert invalid_utf8.status_code == 422
+        assert invalid_utf8.json()["code"] == "invalid_artifact_encoding"
+
+
+def test_web_ui_js_history_and_diff_runtime(tmp_path: Path) -> None:
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node executable not available for JS runtime check")
+
+    app = create_app(settings=_make_settings(tmp_path), model=_WebUiFakeLlm())
+    with TestClient(app) as client:
+        html = client.get("/").text
+
+    match = re.search(r"<script>([\s\S]*?)</script>", html)
+    assert match is not None
+    script_src = match.group(1)
+
+    harness = """
+const assert = require("node:assert/strict");
+const elements = new Map();
+class ClassList {
+  constructor() { this.set = new Set(); }
+  add(c) { this.set.add(c); }
+  remove(c) { this.set.delete(c); }
+  contains(c) { return this.set.has(c); }
+}
+class FakeEl {
+  constructor(tag, id) {
+    this.tagName = tag;
+    this.id = id || "";
+    this.children = [];
+    this.listeners = {};
+    this.classList = new ClassList();
+    this.textContent = "";
+    this.value = "";
+    this.disabled = false;
+    this.href = "";
+    this.style = {};
+    this.attrs = {};
+  }
+  appendChild(child) { this.children.push(child); return child; }
+  replaceChildren(...items) { this.children = [...items]; }
+  addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  async click() {
+    for (const fn of (this.listeners.click || [])) { await fn({ preventDefault() {} }); }
+  }
+}
+const document = {
+  getElementById(id) {
+    if (!elements.has(id)) {
+      const el = new FakeEl("div", id);
+      if (id === "user-id") el.value = "default_user";
+      elements.set(id, el);
+    }
+    return elements.get(id);
+  },
+  createElement(tag) { return new FakeEl(tag); },
+};
+const fetch = async (url) => {
+  if (url.startsWith("/sessions?")) {
+    return {
+      ok: true,
+      json: async () => ({
+        user_id: "default_user",
+        sessions: [{
+          session_id: "sess-js-1",
+          user_id: "architect_js",
+          session_status: "completed",
+          adr_title: "<script>alert(1)</script> Payments",
+        }],
+      }),
+    };
+  }
+  if (url.startsWith("/sessions/sess-js-1?")) {
+    return {
+      ok: true,
+      json: async () => ({
+        session_id: "sess-js-1",
+        session_status: "completed",
+        hitl_approved: true,
+        adr_draft: {
+          title: "ADR-JS",
+          status: "Accepted",
+          context: "ctx",
+          decision: "dec",
+          consequences: ["c1"],
+          alternatives_considered: [],
+          risks: [],
+          policy_references: ["POL-1"],
+          open_questions: [],
+        },
+        published_artifact: { filename: "adr.md", version: 1 },
+      }),
+    };
+  }
+  if (url.includes("list_versions=true")) {
+    return { ok: true, json: async () => ({ versions: [0, 1] }) };
+  }
+  if (url.includes("version=0")) {
+    return { ok: true, text: async () => "# ADR\\nOld line\\nShared" };
+  }
+  if (url.includes("version=1")) {
+    return { ok: true, text: async () => "# ADR\\nNew line\\nShared" };
+  }
+  throw new Error("Unexpected URL: " + url);
+};
+(async () => {
+  eval(process.env.UI_SCRIPT);
+  await new Promise((r) => setTimeout(r, 30));
+  const historyList = document.getElementById("history-list");
+  assert.equal(historyList.children.length, 1);
+  const histBtn = historyList.children[0].children[0];
+  assert.equal(histBtn.children[0].textContent, "sess-js-1 — <script>alert(1)</script> Payments");
+  await histBtn.click();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(document.getElementById("submit-error").textContent, "");
+  assert.equal(document.getElementById("diff-error").textContent, "");
+  assert.equal(document.getElementById("user-id").value, "architect_js");
+  assert.equal(document.getElementById("version-from-select").value, "0");
+  assert.equal(document.getElementById("version-to-select").value, "1");
+  assert.equal(document.getElementById("compare-versions-btn").disabled, false);
+  assert.ok(document.getElementById("download-artifact-link").href.includes("/sessions/sess-js-1/artifact?"));
+  await document.getElementById("compare-versions-btn").click();
+  const diffLines = document.getElementById("diff-output").children.map((c) => c.textContent);
+  assert.deepEqual(diffLines, ["  # ADR", "- Old line", "+ New line", "  Shared"]);
+})();
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={**os.environ, "UI_SCRIPT": script_src},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"JS runtime test failed:\n{proc.stderr}\n{proc.stdout}"

@@ -663,6 +663,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
         diffOutput.classList.add("hidden");
         versionFromSelect.replaceChildren();
         versionToSelect.replaceChildren();
+        compareVersionsBtn.disabled = true;
         currentArtifactFilename = filename || "adr.md";
         downloadArtifactLink.href = buildArtifactUrl(sessionId, userId, currentArtifactFilename);
         downloadArtifactLink.setAttribute("download", currentArtifactFilename);
@@ -674,6 +675,9 @@ _WEB_UI_HTML = """<!DOCTYPE html>
           });
           const response = await fetch(url);
           const data = await response.json();
+          if (currentSessionId !== sessionId) {
+            return;
+          }
           if (!response.ok) {
             const msg =
               (data.code || "artifact_error") + ": " + (data.message || "Failed to list versions.");
@@ -696,12 +700,15 @@ _WEB_UI_HTML = """<!DOCTYPE html>
           if (versions.length >= 2) {
             versionFromSelect.value = String(versions[versions.length - 2]);
             versionToSelect.value = String(versions[versions.length - 1]);
+            compareVersionsBtn.disabled = false;
           } else if (versions.length === 1) {
             versionFromSelect.value = String(versions[0]);
             versionToSelect.value = String(versions[0]);
           }
         } catch (err) {
-          showAlert(diffError, err instanceof Error ? err.message : String(err));
+          if (currentSessionId === sessionId) {
+            showAlert(diffError, err instanceof Error ? err.message : String(err));
+          }
         }
       }
 
@@ -745,6 +752,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
               hideAlert(submitError);
               sessionIdInput.value = item.session_id;
               currentUserId = item.user_id || resolvedUser;
+              userIdInput.value = currentUserId;
               try {
                 await loadSession(item.session_id, currentUserId);
               } catch (err) {
@@ -759,7 +767,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
         }
       }
 
-      function renderPublishedArtifact(artifact) {
+      async function renderPublishedArtifact(artifact) {
         if (!artifact || typeof artifact !== "object") {
           artifactTools.classList.add("hidden");
           return;
@@ -771,7 +779,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
           "Session completed. Published artifact: " + filename + " (version " + version + ")."
         );
         if (currentSessionId) {
-          refreshArtifactVersions(currentSessionId, currentUserId, filename);
+          await refreshArtifactVersions(currentSessionId, currentUserId, filename);
         }
       }
 
@@ -797,7 +805,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
 
         if (data.hitl_approved && data.published_artifact) {
           approveBtn.disabled = true;
-          renderPublishedArtifact(data.published_artifact);
+          await renderPublishedArtifact(data.published_artifact);
         } else {
           approveBtn.disabled = false;
           hideAlert(approveSuccess);
@@ -1004,7 +1012,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
             throw new Error(msg);
           }
           setSessionStatus(data.session_id, data.session_status);
-          renderPublishedArtifact(data.published_artifact);
+          await renderPublishedArtifact(data.published_artifact);
           await loadHistory(currentUserId);
         } catch (err) {
           approveBtn.disabled = false;
@@ -1018,6 +1026,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
           showAlert(diffError, "No active session loaded.");
           return;
         }
+        const targetSessionId = currentSessionId;
         const fromVersion = versionFromSelect.value;
         const toVersion = versionToSelect.value;
         if (fromVersion === "" || toVersion === "") {
@@ -1027,24 +1036,41 @@ _WEB_UI_HTML = """<!DOCTYPE html>
         try {
           const [leftResp, rightResp] = await Promise.all([
             fetch(
-              buildArtifactUrl(currentSessionId, currentUserId, currentArtifactFilename, {
+              buildArtifactUrl(targetSessionId, currentUserId, currentArtifactFilename, {
                 version: fromVersion,
               })
             ),
             fetch(
-              buildArtifactUrl(currentSessionId, currentUserId, currentArtifactFilename, {
+              buildArtifactUrl(targetSessionId, currentUserId, currentArtifactFilename, {
                 version: toVersion,
               })
             ),
           ]);
+          if (currentSessionId !== targetSessionId) {
+            return;
+          }
           if (!leftResp.ok || !rightResp.ok) {
-            throw new Error("Failed to fetch artifact versions for diff.");
+            const failedResp = !leftResp.ok ? leftResp : rightResp;
+            let errMsg = "Failed to fetch artifact versions for diff.";
+            try {
+              const errData = await failedResp.json();
+              errMsg = (errData.code || "diff_error") + ": " + (errData.message || errMsg);
+            } catch (_parseErr) {
+              // Keep fallback message when response body is not JSON.
+            }
+            throw new Error(errMsg);
           }
           const [leftText, rightText] = await Promise.all([leftResp.text(), rightResp.text()]);
+          if (currentSessionId !== targetSessionId) {
+            return;
+          }
           const diffLines = computeLineDiff(leftText.split("\\n"), rightText.split("\\n"));
           renderDiffLines(diffLines);
         } catch (err) {
-          showAlert(diffError, err instanceof Error ? err.message : String(err));
+          if (currentSessionId === targetSessionId) {
+            diffOutput.classList.add("hidden");
+            showAlert(diffError, err instanceof Error ? err.message : String(err));
+          }
         }
       });
 

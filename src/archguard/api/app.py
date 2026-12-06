@@ -52,7 +52,7 @@ class CreateSessionRequest(BaseModel):
 
 
 def _sanitize_artifact_filename(value: str) -> str:
-    """Validate and normalize an artifact filename without path separators or header injection."""
+    """Validate and normalize a Latin-1 artifact filename without path separators."""
     stripped = value.strip()
     if (
         not stripped
@@ -60,10 +60,30 @@ def _sanitize_artifact_filename(value: str) -> str:
         or "\\" in stripped
         or '"' in stripped
         or stripped in {".", ".."}
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped)
+        or any(ord(ch) < 32 or ord(ch) == 127 or ord(ch) > 255 for ch in stripped)
     ):
-        raise ValueError("filename must be a plain file name without path separators.")
+        raise ValueError(
+            "filename must be a plain Latin-1 file name without path separators."
+        )
     return stripped
+
+
+def _resolve_user_id(user_id: str, *, session_id: str | None = None) -> str:
+    """Strip and validate a non-empty user_id, raising 422 _ApiError when blank."""
+    resolved = user_id.strip()
+    if not resolved:
+        raise _ApiError(
+            status_code=422,
+            code="invalid_user_id",
+            message="user_id must not be empty.",
+            session_id=session_id,
+        )
+    return resolved
+
+
+def _default_session_status(state: dict[str, Any]) -> str:
+    """Compute fallback session_status from persisted session state."""
+    return "awaiting_hitl" if "adr_draft" in state else "in_progress"
 
 
 class ApproveSessionRequest(BaseModel):
@@ -387,13 +407,7 @@ def create_app(
     async def list_audit_sessions(
         user_id: str = Query(default="default_user", min_length=1),
     ) -> dict[str, Any]:
-        resolved_user_id = user_id.strip()
-        if not resolved_user_id:
-            raise _ApiError(
-                status_code=422,
-                code="invalid_user_id",
-                message="user_id must not be empty.",
-            )
+        resolved_user_id = _resolve_user_id(user_id)
         response = await _get_session_service().list_sessions(
             app_name=app_name,
             user_id=resolved_user_id,
@@ -406,14 +420,15 @@ def create_app(
         summaries: list[dict[str, Any]] = []
         for session in sessions:
             state = session.state or {}
-            default_status = "awaiting_hitl" if "adr_draft" in state else "in_progress"
             adr_draft = state.get("adr_draft")
             adr_title = adr_draft.get("title") if isinstance(adr_draft, dict) else None
             summaries.append(
                 {
                     "session_id": session.id,
                     "user_id": session.user_id,
-                    "session_status": state.get("session_status", default_status),
+                    "session_status": state.get(
+                        "session_status", _default_session_status(state)
+                    ),
                     "hitl_approved": state.get("hitl_approved") is True,
                     "has_adr_draft": "adr_draft" in state,
                     "adr_title": adr_title,
@@ -428,14 +443,7 @@ def create_app(
         session_id: str,
         user_id: str = Query(default="default_user", min_length=1),
     ) -> dict[str, Any]:
-        resolved_user_id = user_id.strip()
-        if not resolved_user_id:
-            raise _ApiError(
-                status_code=422,
-                code="invalid_user_id",
-                message="user_id must not be empty.",
-                session_id=session_id,
-            )
+        resolved_user_id = _resolve_user_id(user_id, session_id=session_id)
         session = await _get_session_service().get_session(
             app_name=app_name,
             user_id=resolved_user_id,
@@ -449,11 +457,12 @@ def create_app(
                 session_id=session_id,
             )
 
-        default_status = "awaiting_hitl" if "adr_draft" in session.state else "in_progress"
         return {
             "session_id": session.id,
             "user_id": session.user_id,
-            "session_status": session.state.get("session_status", default_status),
+            "session_status": session.state.get(
+                "session_status", _default_session_status(session.state)
+            ),
             "hitl_approved": session.state.get("hitl_approved") is True,
             "has_adr_draft": "adr_draft" in session.state,
             "adr_draft": session.state.get("adr_draft"),
@@ -468,14 +477,7 @@ def create_app(
         version: int | None = Query(default=None, ge=0),
         list_versions: bool = Query(default=False),
     ) -> Response:
-        resolved_user_id = user_id.strip()
-        if not resolved_user_id:
-            raise _ApiError(
-                status_code=422,
-                code="invalid_user_id",
-                message="user_id must not be empty.",
-                session_id=session_id,
-            )
+        resolved_user_id = _resolve_user_id(user_id, session_id=session_id)
         session = await _get_session_service().get_session(
             app_name=app_name,
             user_id=resolved_user_id,
@@ -556,7 +558,15 @@ def create_app(
         if part.text is not None:
             markdown_content = part.text
         elif part.inline_data is not None and part.inline_data.data is not None:
-            markdown_content = part.inline_data.data.decode("utf-8")
+            try:
+                markdown_content = part.inline_data.data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise _ApiError(
+                    status_code=422,
+                    code="invalid_artifact_encoding",
+                    message="Artifact is not valid UTF-8.",
+                    session_id=session_id,
+                ) from exc
         else:
             markdown_content = ""
 
@@ -576,14 +586,7 @@ def create_app(
         body: ApproveSessionRequest | None = None,
     ) -> dict[str, Any]:
         resolved_body = body or ApproveSessionRequest()
-        resolved_user_id = resolved_body.user_id.strip()
-        if not resolved_user_id:
-            raise _ApiError(
-                status_code=422,
-                code="invalid_user_id",
-                message="user_id must not be empty.",
-                session_id=session_id,
-            )
+        resolved_user_id = _resolve_user_id(resolved_body.user_id, session_id=session_id)
         active_session_service = _get_session_service()
         active_artifact_service = _get_artifact_service()
         session = await active_session_service.get_session(
