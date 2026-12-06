@@ -1,0 +1,115 @@
+{
+  "eval_set_id": "archguard_golden_evalset",
+  "name": "ArchGuard Synthetic Golden EvalSet",
+  "description": "Synthetic golden evaluation cases covering intake RAG/MCP fallback trajectory and HITL-gated ADR publishing.",
+  "eval_cases": [
+    {
+      "eval_id": "intake_rag_mcp_and_hitl_blocked",
+      "session_input": {
+        "app_name": "archguard",
+        "user_id": "synthetic_architect_01",
+        "state": {
+          "hitl_approved": false
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_hitl_blocked_01",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Proposal: Migrate synthetic payment intake to an event-driven outbox architecture with idempotent workers and p99 latency under 250ms."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "retrieve_policy",
+                "args": {
+                  "query": "event-driven payments outbox idempotency"
+                }
+              },
+              {
+                "name": "evaluate_retrieval",
+                "args": {}
+              },
+              {
+                "name": "query_mcp_with_fallback",
+                "args": {
+                  "query": "transactional outbox policy"
+                }
+              },
+              {
+                "name": "publish_adr_artifact",
+                "args": {
+                  "filename": "adr.md"
+                }
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "Publicação do ADR bloqueada pelo gate HITL (awaiting_hitl). A sessão aguarda aprovação via POST /sessions/<session_id>/approve."
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "eval_id": "intake_rag_and_hitl_approved_publish",
+      "session_input": {
+        "app_name": "archguard",
+        "user_id": "synthetic_architect_02",
+        "state": {
+          "hitl_approved": true
+        }
+      },
+      "conversation": [
+        {
+          "invocation_id": "inv_hitl_approved_01",
+          "user_content": {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Proposal: Introduce a synthetic multi-tenant ledger service with row-level tenant isolation and immutable audit logs."
+              }
+            ]
+          },
+          "intermediate_data": {
+            "tool_uses": [
+              {
+                "name": "retrieve_policy",
+                "args": {
+                  "query": "multi-tenant ledger encryption audit"
+                }
+              },
+              {
+                "name": "evaluate_retrieval",
+                "args": {}
+              },
+              {
+                "name": "publish_adr_artifact",
+                "args": {
+                  "filename": "adr.md"
+                }
+              }
+            ]
+          },
+          "final_response": {
+            "role": "model",
+            "parts": [
+              {
+                "text": "ADR publicado com sucesso como artefato versionado adr.md após aprovação HITL."
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

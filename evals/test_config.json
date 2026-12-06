@@ -1,0 +1,6 @@
+{
+  "criteria": {
+    "tool_trajectory_avg_score": 0.90,
+    "response_match_score": 0.85
+  }
+}
