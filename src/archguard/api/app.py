@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from google.adk.agents import BaseAgent
 from google.adk.artifacts import BaseArtifactService
 from google.adk.events import Event, EventActions
@@ -51,6 +51,21 @@ class CreateSessionRequest(BaseModel):
     stream: bool = Field(default=True, description="Stream stage events via SSE when True.")
 
 
+def _sanitize_artifact_filename(value: str) -> str:
+    """Validate and normalize an artifact filename without path separators or header injection."""
+    stripped = value.strip()
+    if (
+        not stripped
+        or "/" in stripped
+        or "\\" in stripped
+        or '"' in stripped
+        or stripped in {".", ".."}
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in stripped)
+    ):
+        raise ValueError("filename must be a plain file name without path separators.")
+    return stripped
+
+
 class ApproveSessionRequest(BaseModel):
     """Optional metadata payload for HITL ADR approval."""
 
@@ -62,10 +77,7 @@ class ApproveSessionRequest(BaseModel):
     @field_validator("filename")
     @classmethod
     def _validate_filename(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped or "/" in stripped or "\\" in stripped or stripped in {".", ".."}:
-            raise ValueError("filename must be a plain file name without path separators.")
-        return stripped
+        return _sanitize_artifact_filename(value)
 
 
 class _ApiError(Exception):
@@ -371,6 +383,46 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @fastapi_app.get("/sessions")
+    async def list_audit_sessions(
+        user_id: str = Query(default="default_user", min_length=1),
+    ) -> dict[str, Any]:
+        resolved_user_id = user_id.strip()
+        if not resolved_user_id:
+            raise _ApiError(
+                status_code=422,
+                code="invalid_user_id",
+                message="user_id must not be empty.",
+            )
+        response = await _get_session_service().list_sessions(
+            app_name=app_name,
+            user_id=resolved_user_id,
+        )
+        sessions = sorted(
+            response.sessions,
+            key=lambda item: float(getattr(item, "last_update_time", 0.0) or 0.0),
+            reverse=True,
+        )
+        summaries: list[dict[str, Any]] = []
+        for session in sessions:
+            state = session.state or {}
+            default_status = "awaiting_hitl" if "adr_draft" in state else "in_progress"
+            adr_draft = state.get("adr_draft")
+            adr_title = adr_draft.get("title") if isinstance(adr_draft, dict) else None
+            summaries.append(
+                {
+                    "session_id": session.id,
+                    "user_id": session.user_id,
+                    "session_status": state.get("session_status", default_status),
+                    "hitl_approved": state.get("hitl_approved") is True,
+                    "has_adr_draft": "adr_draft" in state,
+                    "adr_title": adr_title,
+                    "published_artifact": state.get("published_artifact"),
+                    "last_update_time": getattr(session, "last_update_time", None),
+                }
+            )
+        return {"user_id": resolved_user_id, "sessions": summaries}
+
     @fastapi_app.get("/sessions/{session_id}")
     async def get_audit_session(
         session_id: str,
@@ -407,6 +459,116 @@ def create_app(
             "adr_draft": session.state.get("adr_draft"),
             "published_artifact": session.state.get("published_artifact"),
         }
+
+    @fastapi_app.get("/sessions/{session_id}/artifact")
+    async def get_session_artifact(
+        session_id: str,
+        user_id: str = Query(default="default_user", min_length=1),
+        filename: str | None = Query(default=None),
+        version: int | None = Query(default=None, ge=0),
+        list_versions: bool = Query(default=False),
+    ) -> Response:
+        resolved_user_id = user_id.strip()
+        if not resolved_user_id:
+            raise _ApiError(
+                status_code=422,
+                code="invalid_user_id",
+                message="user_id must not be empty.",
+                session_id=session_id,
+            )
+        session = await _get_session_service().get_session(
+            app_name=app_name,
+            user_id=resolved_user_id,
+            session_id=session_id,
+        )
+        if session is None:
+            raise _ApiError(
+                status_code=404,
+                code="session_not_found",
+                message=f"Session '{session_id}' was not found.",
+                session_id=session_id,
+            )
+
+        published_artifact = session.state.get("published_artifact")
+        raw_filename = filename
+        if raw_filename is None:
+            if isinstance(published_artifact, dict) and isinstance(
+                published_artifact.get("filename"), str
+            ):
+                raw_filename = published_artifact["filename"]
+            else:
+                raw_filename = "adr.md"
+        try:
+            resolved_filename = _sanitize_artifact_filename(raw_filename)
+        except ValueError as exc:
+            raise _ApiError(
+                status_code=422,
+                code="invalid_filename",
+                message=str(exc),
+                session_id=session_id,
+            ) from exc
+
+        active_artifact_service = _get_artifact_service()
+        versions = sorted(
+            await active_artifact_service.list_versions(
+                app_name=app_name,
+                user_id=resolved_user_id,
+                filename=resolved_filename,
+                session_id=session_id,
+            )
+        )
+        if not versions:
+            raise _ApiError(
+                status_code=404,
+                code="artifact_not_found",
+                message=f"Artifact '{resolved_filename}' was not found for session '{session_id}'.",
+                session_id=session_id,
+            )
+
+        if list_versions:
+            return JSONResponse(
+                content={
+                    "session_id": session_id,
+                    "user_id": resolved_user_id,
+                    "filename": resolved_filename,
+                    "versions": versions,
+                }
+            )
+
+        part = await active_artifact_service.load_artifact(
+            app_name=app_name,
+            user_id=resolved_user_id,
+            filename=resolved_filename,
+            session_id=session_id,
+            version=version,
+        )
+        if part is None:
+            raise _ApiError(
+                status_code=404,
+                code="artifact_version_not_found",
+                message=(
+                    f"Version '{version}' of artifact '{resolved_filename}' "
+                    f"was not found for session '{session_id}'."
+                ),
+                session_id=session_id,
+            )
+
+        if part.text is not None:
+            markdown_content = part.text
+        elif part.inline_data is not None and part.inline_data.data is not None:
+            markdown_content = part.inline_data.data.decode("utf-8")
+        else:
+            markdown_content = ""
+
+        return Response(
+            content=markdown_content,
+            media_type="text/markdown; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{resolved_filename}"',
+                "X-Artifact-Filename": resolved_filename,
+                "X-Artifact-Versions": ",".join(str(item) for item in versions),
+            },
+        )
 
     @fastapi_app.post("/sessions/{session_id}/approve")
     async def approve_audit_session(

@@ -263,3 +263,193 @@ def test_web_ui_backing_api_error_envelopes(tmp_path: Path) -> None:
         )
         assert missing_approve.status_code == 404
         assert missing_approve.json()["code"] == "session_not_found"
+
+
+def test_web_ui_contains_history_download_and_diff_controls(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path), model=_WebUiFakeLlm())
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    html = response.text
+    for marker in (
+        'id="history-list"',
+        'id="refresh-history-btn"',
+        'id="download-artifact-link"',
+        'id="version-from-select"',
+        'id="version-to-select"',
+        'id="compare-versions-btn"',
+        'id="diff-output"',
+        "/sessions?",
+        "list_versions",
+    ):
+        assert marker in html
+    assert "innerHTML" not in html
+
+
+def test_session_history_and_versioned_artifact_download(tmp_path: Path) -> None:
+    import asyncio
+
+    from google.adk.events import Event, EventActions
+
+    from archguard.runner import create_session_service
+
+    settings = _make_settings(tmp_path)
+    session_service = create_session_service(settings=settings)
+    app = create_app(
+        settings=settings,
+        session_service=session_service,
+        model=_WebUiFakeLlm(),
+    )
+
+    with TestClient(app) as client:
+        for sid, proposal in (
+            ("sess-hist-1", "Proposal one with sensitive-raw-token-abc."),
+            ("sess-hist-2", "Proposal two for history listing."),
+        ):
+            res = client.post(
+                "/sessions",
+                json={
+                    "session_id": sid,
+                    "user_id": "architect_hist",
+                    "proposal_text": proposal,
+                    "stream": False,
+                },
+            )
+            assert res.status_code == 200
+
+        history_res = client.get("/sessions", params={"user_id": "architect_hist"})
+        assert history_res.status_code == 200
+        history_data = history_res.json()
+        assert history_data["user_id"] == "architect_hist"
+        listed_ids = {item["session_id"] for item in history_data["sessions"]}
+        assert listed_ids == {"sess-hist-1", "sess-hist-2"}
+        # INV-1: raw proposal text must not leak in session summary listing
+        assert "sensitive-raw-token-abc" not in history_res.text
+
+        # Publish version 0
+        approve_v0 = client.post(
+            "/sessions/sess-hist-1/approve",
+            json={"user_id": "architect_hist", "filename": "adr.md"},
+        )
+        assert approve_v0.status_code == 200
+        assert approve_v0.json()["published_artifact"]["version"] == 0
+
+        # Update adr_draft in session state and publish version 1
+        session = client.get("/sessions/sess-hist-1", params={"user_id": "architect_hist"}).json()
+        updated_adr = dict(session["adr_draft"])
+        updated_adr["title"] = "ADR-002: Updated Event-Driven Payments"
+        updated_adr["decision"] = "Adopt outbox pattern with idempotency keys."
+
+        async def _update_adr() -> None:
+            adk_session = await session_service.get_session(
+                app_name="archguard",
+                user_id="architect_hist",
+                session_id="sess-hist-1",
+            )
+            assert adk_session is not None
+            await session_service.append_event(
+                session=adk_session,
+                event=Event(
+                    invocation_id="update-adr-v1",
+                    author="user",
+                    actions=EventActions(state_delta={"adr_draft": updated_adr}),
+                ),
+            )
+
+        asyncio.run(_update_adr())
+
+        approve_v1 = client.post(
+            "/sessions/sess-hist-1/approve",
+            json={"user_id": "architect_hist", "filename": "adr.md"},
+        )
+        assert approve_v1.status_code == 200
+        assert approve_v1.json()["published_artifact"]["version"] == 1
+
+        # List versions
+        versions_res = client.get(
+            "/sessions/sess-hist-1/artifact",
+            params={"user_id": "architect_hist", "list_versions": "true"},
+        )
+        assert versions_res.status_code == 200
+        assert versions_res.json()["versions"] == [0, 1]
+
+        # Download version 0 and version 1
+        v0_res = client.get(
+            "/sessions/sess-hist-1/artifact",
+            params={"user_id": "architect_hist", "version": 0},
+        )
+        assert v0_res.status_code == 200
+        assert "text/markdown" in v0_res.headers["content-type"]
+        assert 'filename="adr.md"' in v0_res.headers["content-disposition"]
+        assert "ADR-UI-01:" in v0_res.text
+
+        v1_res = client.get(
+            "/sessions/sess-hist-1/artifact",
+            params={"user_id": "architect_hist", "version": 1},
+        )
+        assert v1_res.status_code == 200
+        assert "ADR-002: Updated Event-Driven Payments" in v1_res.text
+        assert v0_res.text != v1_res.text
+
+        # Default version returns latest (v1)
+        latest_res = client.get(
+            "/sessions/sess-hist-1/artifact",
+            params={"user_id": "architect_hist"},
+        )
+        assert latest_res.status_code == 200
+        assert latest_res.text == v1_res.text
+
+
+def test_session_history_and_artifact_error_envelopes(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path), model=_WebUiFakeLlm())
+
+    with TestClient(app) as client:
+        missing_sess = client.get("/sessions/no-such-session/artifact")
+        assert missing_sess.status_code == 404
+        assert missing_sess.json()["code"] == "session_not_found"
+
+        created = client.post(
+            "/sessions",
+            json={
+                "session_id": "sess-no-art",
+                "user_id": "architect_err",
+                "proposal_text": "Proposal without published artifact.",
+                "stream": False,
+            },
+        )
+        assert created.status_code == 200
+
+        missing_art = client.get(
+            "/sessions/sess-no-art/artifact",
+            params={"user_id": "architect_err"},
+        )
+        assert missing_art.status_code == 404
+        assert missing_art.json()["code"] == "artifact_not_found"
+
+        bad_filename = client.get(
+            "/sessions/sess-no-art/artifact",
+            params={"user_id": "architect_err", "filename": "../secret.md"},
+        )
+        assert bad_filename.status_code == 422
+        assert bad_filename.json()["code"] == "invalid_filename"
+
+        quoted_filename = client.get(
+            "/sessions/sess-no-art/artifact",
+            params={"user_id": "architect_err", "filename": 'adr".md'},
+        )
+        assert quoted_filename.status_code == 422
+        assert quoted_filename.json()["code"] == "invalid_filename"
+
+        approve_res = client.post(
+            "/sessions/sess-no-art/approve",
+            json={"user_id": "architect_err", "filename": "adr.md"},
+        )
+        assert approve_res.status_code == 200
+
+        missing_ver = client.get(
+            "/sessions/sess-no-art/artifact",
+            params={"user_id": "architect_err", "version": 99},
+        )
+        assert missing_ver.status_code == 404
+        assert missing_ver.json()["code"] == "artifact_version_not_found"

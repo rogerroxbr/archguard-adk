@@ -1,0 +1,67 @@
+---
+title: 'Session History, ADR Download & Version Diff'
+type: feature
+ticket: '2'
+created: '2026-12-06'
+status: built
+baseline_revision: '3f36ab5c68995d6e8cec628d3d4322ed0c89698b'
+route: full
+route_source: auto
+risk: medium
+review: quick
+review_source: pinned
+lenses_ran: [quick]
+review_loop_iteration: 0
+context:
+  - AGENTS.md
+  - _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md
+---
+
+<frozen-after-approval reason="human-owned intent — do not modify unless human renegotiates">
+
+## Intent
+
+**Traces:** E04-REQ-04, E04-REQ-05, INV-1, OKR-1
+
+**Problem:** After Story 4.1, users can submit RFPs and approve ADRs in the active session, but cannot browse past sessions, download published `adr.md` files from `ArtifactService`, or compare different published ADR versions.
+
+**Approach:** Add `GET /sessions` (safe summary listing via `DatabaseSessionService.list_sessions`) and `GET /sessions/{id}/artifact` (version listing and `text/markdown` download via `BaseArtifactService.list_versions`/`load_artifact` with filename sanitization) in `src/archguard/api/app.py`, and integrate session history, download link, and safe DOM version diff viewer into `src/archguard/api/ui.py`.
+
+## Boundaries & Constraints
+
+**Always:** `INV-1` (never expose raw unredacted proposal/PII in `GET /sessions`, sanitize `filename` against path traversal, and render all history/diff content with `textContent`/`createElement`); preserve `FileArtifactService` (`E03`) and existing `POST /sessions` and `POST /sessions/{id}/approve` contracts.
+
+**Never:** Do not introduce external frontend dependencies or modify ADK agent/callback pipelines.
+
+## I/O & Edge-Case Matrix
+
+| ID | Scenario | Input / State | Expected Output / Behavior | Error Handling |
+|----|----------|--------------|---------------------------|----------------|
+| E04-REQ-04 | Session list & artifact download | `GET /sessions?user_id=...` & `GET /sessions/{id}/artifact` | Lists sessions with safe metadata; downloads `text/markdown` with `Content-Disposition` or returns `versions` JSON when `list_versions=true` | `404` `ErrorEnvelope` when session/artifact/version missing; `422` for empty `user_id` or traversal `filename` |
+| E04-REQ-05 | History & version diff in UI | Session with artifact versions `0` and `1` | History lists sessions; clicking loads session; Download fetches `adr.md`; Diff compares selected versions safely via DOM | Displays inline error alert if fetch/diff fails |
+
+</frozen-after-approval>
+
+## Code Map
+
+- `src/archguard/api/app.py` -- Add `GET /sessions` and `GET /sessions/{session_id}/artifact` (with `_sanitize_artifact_filename` helper) -- Satisfies `E04-REQ-04` and `INV-1`.
+- `src/archguard/api/ui.py` -- Add Session History panel, `adr.md` download button, and Version Diff viewer (`textContent`-only) -- Satisfies `E04-REQ-05` and `INV-1`.
+- `tests/test_web_ui.py` -- Test `GET /sessions`, `GET /sessions/{id}/artifact` (versioned download, `list_versions=true`, `404` `ErrorEnvelope`, path traversal rejection), and UI markers/XSS safety -- Proves all ACs offline.
+
+## Tasks
+
+- [x] `src/archguard/api/app.py` -- Implement `GET /sessions` and `GET /sessions/{session_id}/artifact` with filename sanitization and versioned `text/markdown` download -- Satisfies `E04-REQ-04` and `INV-1`.
+- [x] `src/archguard/api/ui.py` -- Add Session History panel, Download button, and safe DOM line-diff viewer for ADR versions -- Satisfies `E04-REQ-05` and `INV-1`.
+- [x] `tests/test_web_ui.py` -- Add integration tests for `GET /sessions`, versioned `GET /sessions/{id}/artifact`, error cases, and UI controls -- Proves all ACs offline.
+
+## Review Triage Log
+
+### Pass 1 (`quick`)
+- `high` (`tests/test_web_ui.py`): Fixed v0 assertion to match `_WebUiFakeLlm` (`ADR-UI-01:`).
+- `medium` (`src/archguard/api/ui.py`): Cleared version `<select>` options before fetch and surfaced `ErrorEnvelope` on `!response.ok` in `refreshArtifactVersions`.
+- `low` (`src/archguard/api/app.py`): Blocked `"` and ASCII control characters in `_sanitize_artifact_filename` to prevent `Content-Disposition` header injection; added test coverage.
+
+## Verification
+
+- `uv run ruff check .`
+- `uv run pytest -q`
