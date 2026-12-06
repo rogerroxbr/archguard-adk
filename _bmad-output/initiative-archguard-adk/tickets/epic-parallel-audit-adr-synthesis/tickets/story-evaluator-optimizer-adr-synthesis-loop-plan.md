@@ -3,7 +3,7 @@ title: 'Evaluator-Optimizer ADR Synthesis Loop'
 type: feature
 ticket: '2'
 created: '2026-12-06'
-status: built
+status: done
 baseline_revision: 'fe560c60b3496d8a30c1db0653cb5cd1bae44c61'
 route: full
 route_source: auto
