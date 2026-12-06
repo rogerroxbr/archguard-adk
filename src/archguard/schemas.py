@@ -6,6 +6,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 SeverityLevel = Literal["P0", "P1", "P2", "P3"]
 SpecialistDomain = Literal["architecture", "security_compliance", "finops"]
+ADRStatus = Literal["Proposed", "Accepted", "Rejected", "Superseded"]
 
 
 def _strip_non_empty(value: str) -> str:
@@ -121,4 +122,93 @@ class SpecialistReview(BaseModel):
     open_questions: list[str] = Field(
         default_factory=list,
         description="Unresolved questions or missing evidence requiring clarification.",
+    )
+
+
+class ADRRisk(BaseModel):
+    """Risk entry consolidated into the Architecture Decision Record."""
+
+    severity: SeverityLevel = Field(
+        ...,
+        description="Risk severity: P0 (blocker), P1 (high), P2 (medium), or P3 (low).",
+    )
+    title: NonEmptyStr = Field(..., min_length=1, description="Concise title of the risk.")
+    description: NonEmptyStr = Field(
+        ...,
+        min_length=1,
+        description="Technical impact and likelihood of the risk.",
+    )
+    mitigation: str = Field(
+        default="",
+        description="Concrete mitigation plan (mandatory for P0 and P1 risks per INV-5).",
+    )
+    sources: list[str] = Field(
+        default_factory=list,
+        description="Retrieved normative sources grounding this risk (mandatory for P0/P1).",
+    )
+
+
+class ADRDocument(BaseModel):
+    """Structured Architecture Decision Record produced by adr_writer."""
+
+    title: NonEmptyStr = Field(..., min_length=1, description="Concise title of the ADR.")
+    status: ADRStatus = Field(
+        default="Proposed",
+        description="Lifecycle status of the ADR.",
+    )
+    context: NonEmptyStr = Field(
+        ...,
+        min_length=1,
+        description="Architectural context, drivers, and normative constraints.",
+    )
+    decision: NonEmptyStr = Field(
+        ...,
+        min_length=1,
+        description="Consolidated architectural decision.",
+    )
+    consequences: list[str] = Field(
+        default_factory=list,
+        description="Expected positive and negative consequences of the decision.",
+    )
+    alternatives_considered: list[str] = Field(
+        default_factory=list,
+        description="Alternative options evaluated and why they were not chosen.",
+    )
+    risks: list[ADRRisk] = Field(
+        default_factory=list,
+        description="Prioritized risks with mitigations and normative sources.",
+    )
+    policy_references: list[str] = Field(
+        default_factory=list,
+        description="Normative policy IDs or sources cited across the ADR.",
+    )
+    open_questions: list[str] = Field(
+        default_factory=list,
+        description="Unresolved questions or policy gaps requiring follow-up.",
+    )
+
+
+class CriticVerdict(BaseModel):
+    """Quality gate verdict produced by quality_gate_critic."""
+
+    approved: bool = Field(
+        ...,
+        description="Whether adr_draft satisfies quality and INV-5 grounding criteria.",
+    )
+    summary: NonEmptyStr = Field(
+        ...,
+        min_length=1,
+        description="Concise rationale for approval or rejection.",
+    )
+    issues: list[str] = Field(
+        default_factory=list,
+        description="Specific quality or grounding defects found in adr_draft.",
+    )
+    ungrounded_risks: list[str] = Field(
+        default_factory=list,
+        description="P0/P1 risks missing a concrete mitigation or retrieved source.",
+    )
+    revision_instructions: list[str] = Field(
+        default_factory=list,
+        description="Actionable instructions for adr_writer on the next iteration.",
     )
