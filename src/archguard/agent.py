@@ -12,6 +12,7 @@ from google.adk.tools import ToolContext
 from google.genai import types
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
+from pydantic import BaseModel
 
 from archguard.callbacks.pii_guardrail import redact_pii_before_model
 from archguard.config import ArchGuardSettings, get_settings
@@ -129,7 +130,7 @@ _ADR_WRITER_INSTRUCTION = (
     "Você é o redator de ADR do ArchGuard. "
     "Consolide a especificação em `{proposal_spec}`, o contexto normativo em `{policy_context?}`, "
     "e os pareceres especialistas em `{arch_review}`, `{sec_review}` e `{finops_review}` em um "
-    "`ADRDocument` estruturado e completo. "
+    "`ADRDocument` estruturado e completo, mantendo `status=\"Proposed\"` antes da aprovação HITL. "
     "Se houver feedback anterior do crítico em `{critic_feedback?}`, corrija todos os pontos "
     "apontados antes de finalizar o novo rascunho. "
     "Garanta que TODO risco P0 e P1 possua uma `mitigation` concreta e ao menos uma fonte "
@@ -148,6 +149,12 @@ _QUALITY_GATE_CRITIC_INSTRUCTION = (
     "embasamento; caso contrário, defina `approved=False` com `issues`, `ungrounded_risks` e "
     "`revision_instructions` acionáveis."
 )
+
+
+def _validate_state_model[ModelT: BaseModel](raw: object, model_cls: type[ModelT]) -> ModelT:
+    if isinstance(raw, str):
+        return model_cls.model_validate_json(raw)
+    return model_cls.model_validate(raw)
 
 
 def _find_ungrounded_p0_p1_risks(adr_draft: ADRDocument) -> list[str]:
@@ -173,13 +180,13 @@ def _enforce_critic_grounding_and_escalation(
     raw_verdict = callback_context.state.get("critic_feedback")
     if raw_verdict is None:
         return None
-    verdict = CriticVerdict.model_validate(raw_verdict)
+    verdict = _validate_state_model(raw_verdict, CriticVerdict)
 
     raw_adr = callback_context.state.get("adr_draft")
     if raw_adr is None:
         ungrounded = ["Missing adr_draft in Session.state."]
     else:
-        adr_draft = ADRDocument.model_validate(raw_adr)
+        adr_draft = _validate_state_model(raw_adr, ADRDocument)
         ungrounded = _find_ungrounded_p0_p1_risks(adr_draft)
 
     if ungrounded:
@@ -214,6 +221,7 @@ def _enforce_critic_grounding_and_escalation(
 
     if verdict.approved:
         callback_context.actions.escalate = True
+        # Return Content so ADK emits an Event carrying actions.escalate = True.
         return types.Content(
             role="model",
             parts=[types.Part.from_text(text=verdict.model_dump_json())],
@@ -242,10 +250,11 @@ async def _run_traced_stage(
     try:
         async for event in events:
             yield event
-    except Exception:
+    except BaseException:
         span.set_status(StatusCode.ERROR)
         raise
     finally:
+        await events.aclose()
         elapsed_ms = (time.perf_counter() - start_time) * 1000.0
         span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
         span.end()
@@ -273,8 +282,8 @@ class _TracedLoopAgent(LoopAgent):
     """LoopAgent that records PII-free stage latency via OpenTelemetry."""
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event]:
-        for required_key in ("arch_review", "sec_review", "finops_review"):
-            if required_key not in ctx.session.state:
+        for required_key in ("proposal_spec", "arch_review", "sec_review", "finops_review"):
+            if ctx.session.state.get(required_key) is None:
                 raise ValueError(
                     f"Session.state['{required_key}'] is required before running "
                     "adr_synthesis_loop."

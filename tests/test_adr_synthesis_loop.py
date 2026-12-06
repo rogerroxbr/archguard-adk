@@ -314,9 +314,16 @@ async def test_adr_synthesis_loop_approves_grounded_adr_redacts_pii_and_traces_o
 
         for req in fake_llm.captured_requests:
             sys_instruction = str(getattr(req.config, "system_instruction", "") or "")
-            assert "123.456.789-01" not in sys_instruction
-            assert "lead@corp-example.com" not in sys_instruction
-            assert "secret_token_xyz" not in sys_instruction
+            sent_contents = " ".join(
+                part.text
+                for content in (req.contents or [])
+                for part in (content.parts or [])
+                if getattr(part, "text", None)
+            )
+            for combined in (sys_instruction, sent_contents):
+                assert "123.456.789-01" not in combined
+                assert "lead@corp-example.com" not in combined
+                assert "secret_token_xyz" not in combined
 
         spans = [s for s in exporter.get_finished_spans() if s.name == "archguard.adr_synthesis"]
         assert len(spans) == 1
@@ -363,6 +370,15 @@ async def test_inv5_gate_blocks_escalation_until_p0_p1_risks_are_grounded(
         # critic LLM returning approved=True. Cycle 2 fixed grounding and escalated.
         assert fake_llm.writer_calls == 2
         assert fake_llm.critic_calls == 2
+
+        # Verify cycle-1 INV-5 gate overwrote critic_feedback in Session.state and passed it to
+        # adr_writer on cycle 2 (captured_requests[2]).
+        cycle2_writer_sys = str(
+            getattr(fake_llm.captured_requests[2].config, "system_instruction", "") or ""
+        )
+        assert "INV-5 violation" in cycle2_writer_sys
+        assert "Provide concrete mitigation and retrieved sources" in cycle2_writer_sys
+        assert "'approved': False" in cycle2_writer_sys
 
         session = await session_service.get_session(
             app_name="archguard",
@@ -448,7 +464,7 @@ async def test_adr_synthesis_loop_requires_reviews_and_marks_error_span_on_failu
         runner = Runner(app_name="archguard", agent=loop, session_service=session_service)
         trigger = types.Content(role="user", parts=[types.Part.from_text(text="Synthesize ADR.")])
 
-        with pytest.raises(ValueError, match="arch_review"):
+        with pytest.raises(ValueError, match="proposal_spec"):
             async for _ in runner.run_async(
                 user_id="user-4",
                 session_id="sess-missing-reviews",
@@ -477,3 +493,139 @@ async def test_adr_synthesis_loop_requires_reviews_and_marks_error_span_on_failu
         assert len(spans[0].events) == 0
     finally:
         await session_service.db_engine.dispose()
+
+
+def _make_callback_context(state: dict[str, object]) -> object:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(state=state, actions=SimpleNamespace(escalate=False))
+
+
+def test_enforce_critic_grounding_edge_cases_and_json_string_state() -> None:
+    gate = agent_module._enforce_critic_grounding_and_escalation
+
+    # P1 missing mitigation alone -> rejected
+    p1_no_mitigation = ADRDocument(
+        title="ADR",
+        context="Context",
+        decision="Decision",
+        risks=[
+            ADRRisk(
+                severity="P1",
+                title="No mitigation",
+                description="Desc",
+                mitigation="   ",
+                sources=["POL-01"],
+            )
+        ],
+    )
+    ctx = _make_callback_context(
+        {
+            "adr_draft": p1_no_mitigation.model_dump(),
+            "critic_feedback": CriticVerdict(approved=True, summary="ok").model_dump(),
+        }
+    )
+    result = gate(ctx)  # type: ignore[arg-type]
+    assert result is not None
+    assert ctx.actions.escalate is False  # type: ignore[attr-defined]
+    assert ctx.state["critic_feedback"]["approved"] is False  # type: ignore[index]
+    assert "missing mitigation" in ctx.state["critic_feedback"]["ungrounded_risks"][0]  # type: ignore[index]
+
+    # P1 missing sources alone -> rejected
+    p1_no_sources = ADRDocument(
+        title="ADR",
+        context="Context",
+        decision="Decision",
+        risks=[
+            ADRRisk(
+                severity="P1",
+                title="No sources",
+                description="Desc",
+                mitigation="Retry queue",
+                sources=["   "],
+            )
+        ],
+    )
+    ctx = _make_callback_context(
+        {
+            "adr_draft": p1_no_sources.model_dump(),
+            "critic_feedback": CriticVerdict(
+                approved=False,
+                summary="Needs work",
+                issues=["Clarity"],
+                revision_instructions=[
+                    "Provide concrete mitigation and retrieved sources for every P0/P1 risk."
+                ],
+            ).model_dump(),
+        }
+    )
+    gate(ctx)  # type: ignore[arg-type]
+    feedback = ctx.state["critic_feedback"]  # type: ignore[index]
+    assert "Clarity" in feedback["issues"]
+    assert len(feedback["revision_instructions"]) == 1
+
+    # Missing adr_draft -> rejected
+    ctx = _make_callback_context(
+        {"critic_feedback": CriticVerdict(approved=True, summary="ok").model_dump()}
+    )
+    gate(ctx)  # type: ignore[arg-type]
+    assert ctx.actions.escalate is False  # type: ignore[attr-defined]
+    assert "Missing adr_draft in Session.state." in ctx.state["critic_feedback"]["ungrounded_risks"]  # type: ignore[index]
+
+    # P2/P3 without mitigation/sources + JSON string state payloads -> approved & escalates
+    p2_only = ADRDocument(
+        title="ADR",
+        context="Context",
+        decision="Decision",
+        risks=[ADRRisk(severity="P2", title="Minor", description="Desc")],
+    )
+    ctx = _make_callback_context(
+        {
+            "adr_draft": p2_only.model_dump_json(),
+            "critic_feedback": CriticVerdict(approved=True, summary="ok").model_dump_json(),
+        }
+    )
+    assert gate(ctx) is not None  # type: ignore[arg-type]
+    assert ctx.actions.escalate is True  # type: ignore[attr-defined]
+
+
+async def test_run_traced_stage_records_error_and_closes_generator_on_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(
+        agent_module,
+        "_TRACER",
+        trace.get_tracer("archguard.agent", tracer_provider=provider),
+    )
+
+    closed = False
+
+    async def _cancellable_events() -> AsyncGenerator[object]:
+        nonlocal closed
+        try:
+            yield "first"
+            raise asyncio.CancelledError()
+        finally:
+            closed = True
+
+    ctx = SimpleNamespace(session=SimpleNamespace(id="sess-cancel"))
+    with pytest.raises(asyncio.CancelledError):
+        async for _ in agent_module._run_traced_stage(
+            ctx=ctx,  # type: ignore[arg-type]
+            span_name="archguard.adr_synthesis",
+            stage="adr_synthesis",
+            events=_cancellable_events(),  # type: ignore[arg-type]
+        ):
+            pass
+
+    assert closed is True
+    spans = [s for s in exporter.get_finished_spans() if s.name == "archguard.adr_synthesis"]
+    assert len(spans) == 1
+    assert spans[0].status.status_code == StatusCode.ERROR
+    assert isinstance(spans[0].attributes["archguard.duration_ms"], float)

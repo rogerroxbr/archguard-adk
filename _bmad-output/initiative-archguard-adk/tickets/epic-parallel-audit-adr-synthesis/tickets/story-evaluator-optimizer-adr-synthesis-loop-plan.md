@@ -80,3 +80,27 @@ context:
 **Commands:**
 - `uv run ruff check .` -- expected: exit 0, zero lint errors
 - `uv run pytest -q` -- expected: all E01, Story 2.1, and Story 2.2 tests pass
+
+## Code Review
+
+### 2026-12-06
+
+**Code review complete.** 2 `decision-needed`, 8 `patch`, 0 `defer`, 5 rejected.
+
+- [x] [Review][Decision] `INV-5` gate does not cross-check cited sources against `policy_context` when retrieved sources exist — Resolved: Option 1 accepted (keep non-empty `sources` check in deterministic gate; semantic provenance stays in `quality_gate_critic` + `E03 adk eval`).
+- [x] [Review][Decision] `INV-5` gate does not verify that specialist P0/P1 findings are preserved in `adr_draft` — Resolved: Option 1 accepted (keep finding-completeness check in `quality_gate_critic` + `E03 adk eval`).
+- [x] [Review][Patch] `_TracedLoopAgent._run_async_impl` omits `proposal_spec` and `None` checks on required state keys [src/archguard/agent.py:275]
+- [x] [Review][Patch] `_run_traced_stage` misses `BaseException` (`CancelledError`) error status and `events.aclose()` [src/archguard/agent.py:242]
+- [x] [Review][Patch] `INV-5` gate overwriting `Session.state["critic_feedback"]` is not verified by tests [tests/test_adr_synthesis_loop.py:823]
+- [x] [Review][Patch] PII redaction test in `tests/test_adr_synthesis_loop.py` omits `req.contents` inspection [tests/test_adr_synthesis_loop.py:803]
+- [x] [Review][Patch] Missing edge-case tests for `_enforce_critic_grounding_and_escalation` [tests/test_adr_synthesis_loop.py:823]
+- [x] [Review][Patch] `_ADR_WRITER_INSTRUCTION` does not explicitly instruct keeping `status="Proposed"` prior to HITL [src/archguard/agent.py:128]
+- [x] [Review][Patch] `CriticVerdict` allows contradictory approval/rejection fields and asymmetric callback return [src/archguard/agent.py:215] — verified `types.Content` return on approval is required by ADK to emit `actions.escalate=True`.
+- [x] [Review][Patch] `_enforce_critic_grounding_and_escalation` does not handle JSON string state payloads [src/archguard/agent.py:176]
+
+#### Rejected
+- **R7 (low):** `list[str]` fields accept whitespace strings — consistent with `SpecialistReview` in Story 2.1; enforcing `NonEmptyStr` on every list item could reject valid partial strings.
+- **R8 (low):** OTel span omits loop outcome and iteration count — `E02-REQ-07` only requires stage latency without PII, matching `archguard.parallel_review`.
+- **R11 (low):** Missing `root_agent` multi-cycle test — redundant with `test_adr_synthesis_loop.py` and `root_agent` composition test.
+- **R12 (low):** Repeated test setup boilerplate — intentional explicitness matching `tests/test_parallel_review_squad.py`.
+- **R16 (false):** `adk eval` suite and cross-check divergence — `adk eval` is scoped to `E03` per `AGENTS.md`, and provenance/consolidation are tracked in F1/F2.
