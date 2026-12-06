@@ -1,5 +1,6 @@
 """Deterministic ADK agent orchestration for ArchGuard (INV-1, INV-3, AD-4)."""
 
+import logging
 import time
 from collections.abc import AsyncGenerator
 from typing import Any
@@ -16,6 +17,7 @@ from opentelemetry.trace import StatusCode
 from archguard.callbacks.hitl_gate import require_architect_approval
 from archguard.callbacks.pii_guardrail import redact_pii_before_model
 from archguard.config import ArchGuardSettings, get_settings
+from archguard.logging import log_event
 from archguard.schemas import (
     ADRDocument,
     CriticVerdict,
@@ -31,6 +33,7 @@ from archguard.tools import (
 )
 
 _TRACER = trace.get_tracer("archguard.agent")
+_LOGGER = logging.getLogger(__name__)
 
 _INTAKE_INSTRUCTION = (
     "Você é o agente de triagem técnica e pesquisa normativa do ArchGuard. "
@@ -223,6 +226,12 @@ def _enforce_critic_grounding_and_escalation(
         )
         callback_context.state["critic_feedback"] = rejected.model_dump()
         callback_context.actions.escalate = False
+        log_event(
+            _LOGGER,
+            "adr_synthesis.inv5_rejected",
+            level=logging.WARNING,
+            ungrounded_count=len(merged_ungrounded),
+        )
         return types.Content(
             role="model",
             parts=[types.Part.from_text(text=rejected.model_dump_json())],
@@ -256,16 +265,27 @@ async def _run_traced_stage(
     if isinstance(session_id, str) and session_id:
         span.set_attribute("archguard.session_id", session_id)
 
+    failed = False
     try:
         async for event in events:
             yield event
     except BaseException:
+        failed = True
         span.set_status(StatusCode.ERROR)
         raise
     finally:
         await events.aclose()
-        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-        span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
+        elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 3)
+        span.set_attribute("archguard.duration_ms", elapsed_ms)
+        log_event(
+            _LOGGER,
+            "stage.failed" if failed else "stage.completed",
+            level=logging.ERROR if failed else logging.INFO,
+            session_id=session_id if isinstance(session_id, str) and session_id else None,
+            span=span,
+            stage=stage,
+            duration_ms=elapsed_ms,
+        )
         span.end()
 
 

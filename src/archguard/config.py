@@ -14,11 +14,11 @@ class ArchGuardSettings(BaseSettings):
     )
 
     model_fast: str = Field(
-        default="gemini-2.5-flash",
+        default="gemini-3.5-flash-lite",
         description="Fast capability-tier model ID for intake, FinOps, and critic stages.",
     )
     model_reasoning: str = Field(
-        default="gemini-2.5-pro",
+        default="gemini-3.5-flash-lite",
         description=(
             "Reasoning capability-tier model ID for architecture, security, and ADR synthesis."
         ),

@@ -1,6 +1,7 @@
 """FastAPI application exposing audit submission, SSE streaming, and HITL approval."""
 
 import json
+import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from archguard.agent import build_adr_publisher_agent, build_root_agent
 from archguard.config import ArchGuardSettings, get_settings
+from archguard.logging import log_event
 from archguard.runner import (
     create_artifact_service,
     create_runner,
@@ -26,6 +28,8 @@ from archguard.runner import (
     validate_proposal_input,
 )
 from archguard.schemas import ADRDocument, validate_state_model
+
+logger = logging.getLogger(__name__)
 
 
 class ErrorEnvelope(BaseModel):
@@ -232,6 +236,12 @@ def create_app(
             role="user",
             parts=[types.Part.from_text(text=validated_proposal)],
         )
+        log_event(
+            logger,
+            "api.session.started",
+            session_id=session_id,
+            stream=payload.stream,
+        )
 
         if not payload.stream:
             try:
@@ -242,11 +252,13 @@ def create_app(
                 ):
                     pass
             except Exception as exc:
+                logger.exception("Audit execution failed for session_id=%s", session_id)
                 raise _ApiError(
                     status_code=500,
                     code="audit_failed",
                     message="Audit execution failed.",
                     session_id=session_id,
+                    details={"error_type": type(exc).__name__},
                 ) from exc
             session = await active_session_service.get_session(
                 app_name=app_name,
@@ -254,10 +266,19 @@ def create_app(
                 session_id=session_id,
             )
             state = session.state if session is not None else {}
+            session_status = state.get("session_status", "awaiting_hitl")
+            log_event(
+                logger,
+                "api.session.completed",
+                session_id=session_id,
+                stream=False,
+                session_status=session_status,
+                has_adr_draft="adr_draft" in state,
+            )
             return {
                 "session_id": session_id,
                 "user_id": user_id,
-                "session_status": state.get("session_status", "awaiting_hitl"),
+                "session_status": session_status,
                 "hitl_approved": state.get("hitl_approved") is True,
                 "has_adr_draft": "adr_draft" in state,
             }
@@ -291,7 +312,8 @@ def create_app(
                     user_id=user_id,
                     session_id=session_id,
                 )
-            except Exception:
+            except Exception as exc:
+                logger.exception("Audit stream failed for session_id=%s", session_id)
                 yield _format_sse(
                     "error",
                     {
@@ -299,6 +321,7 @@ def create_app(
                         "session_id": session_id,
                         "code": "stream_error",
                         "message": "Audit stream failed.",
+                        "error_type": type(exc).__name__,
                     },
                 )
                 return
@@ -465,12 +488,14 @@ def create_app(
             ):
                 pass
         except Exception as exc:
+            logger.exception("ADR publisher failed for session_id=%s", session_id)
             await _rollback_approval()
             raise _ApiError(
                 status_code=502,
                 code="publish_failed",
                 message="ADR publisher failed during approval.",
                 session_id=session_id,
+                details={"error_type": type(exc).__name__},
             ) from exc
 
         updated_session = await active_session_service.get_session(
@@ -498,6 +523,13 @@ def create_app(
                 session_id=session_id,
             )
 
+        log_event(
+            logger,
+            "api.session.approved",
+            session_id=session_id,
+            filename=published_artifact.get("filename"),
+            version=published_artifact.get("version"),
+        )
         return {
             "session_id": session_id,
             "session_status": updated_session.state.get("session_status", "awaiting_hitl"),

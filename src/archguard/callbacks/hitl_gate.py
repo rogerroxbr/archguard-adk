@@ -1,9 +1,14 @@
 """Deterministic HITL approval gate callback (INV-2)."""
 
+import logging
 from typing import Any
 
 from google.adk.tools import ToolContext
 from google.adk.tools.base_tool import BaseTool
+
+from archguard.logging import log_event
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def require_architect_approval(
@@ -17,9 +22,17 @@ def require_architect_approval(
         return None
 
     if tool_context.state.get("hitl_approved") is True:
+        log_event(_LOGGER, "hitl.allowed", tool_name=tool.name)
         return None
 
     tool_context.state["session_status"] = "awaiting_hitl"
+    log_event(
+        _LOGGER,
+        "hitl.blocked",
+        level=logging.WARNING,
+        tool_name=tool.name,
+        session_status="awaiting_hitl",
+    )
     return {
         "status": "blocked",
         "code": "hitl_approval_required",
