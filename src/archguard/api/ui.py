@@ -195,6 +195,86 @@ _WEB_UI_HTML = """<!DOCTYPE html>
     }
     .hidden { display: none; }
     .muted { color: var(--muted); font-size: 0.85rem; }
+    .history-list {
+      list-style: none;
+      margin: 0.75rem 0 0;
+      padding: 0;
+      display: grid;
+      gap: 0.5rem;
+    }
+    .history-item button {
+      width: 100%;
+      text-align: left;
+      background: #f8fafc;
+      color: var(--text);
+      border: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .history-item button:hover {
+      background: #eef4fb;
+      border-color: var(--accent);
+    }
+    .diff-panel {
+      margin-top: 1rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--border);
+    }
+    .diff-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      align-items: flex-end;
+      margin-bottom: 0.75rem;
+    }
+    .diff-controls select {
+      padding: 0.45rem 0.6rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font: inherit;
+      background: #ffffff;
+    }
+    a.button-link {
+      display: inline-block;
+      background: #486581;
+      color: #ffffff;
+      text-decoration: none;
+      border-radius: 6px;
+      padding: 0.55rem 1rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    a.button-link:hover {
+      background: #334e68;
+    }
+    .diff-output {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fcfdff;
+      max-height: 360px;
+      overflow: auto;
+      padding: 0.4rem 0;
+    }
+    .diff-line {
+      padding: 0.1rem 0.7rem;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .diff-add {
+      background: var(--success-bg);
+      color: var(--success-text);
+    }
+    .diff-del {
+      background: var(--error-bg);
+      color: var(--error-text);
+    }
+    .diff-ctx {
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
@@ -296,6 +376,37 @@ _WEB_UI_HTML = """<!DOCTYPE html>
       </form>
       <div id="approve-error" class="alert error hidden" role="alert"></div>
       <div id="approve-success" class="alert success hidden"></div>
+      <div id="artifact-tools" class="diff-panel hidden">
+        <div class="diff-controls">
+          <a id="download-artifact-link" class="button-link" href="#" download="adr.md">
+            Download ADR (.md)
+          </a>
+          <div>
+            <label for="version-from-select">Compare From</label>
+            <select id="version-from-select"></select>
+          </div>
+          <div>
+            <label for="version-to-select">Compare To</label>
+            <select id="version-to-select"></select>
+          </div>
+          <button id="compare-versions-btn" type="button" class="secondary">
+            Compare Versions
+          </button>
+        </div>
+        <div id="diff-error" class="alert error hidden" role="alert"></div>
+        <div id="diff-output" class="diff-output hidden"></div>
+      </div>
+    </section>
+
+    <section id="history-card" class="card">
+      <div class="actions" style="margin-top: 0; justify-content: space-between;">
+        <h2 style="margin: 0;">5. Session History</h2>
+        <button id="refresh-history-btn" type="button" class="secondary">
+          Refresh History
+        </button>
+      </div>
+      <div id="history-error" class="alert error hidden" role="alert"></div>
+      <ul id="history-list" class="history-list"></ul>
     </section>
   </main>
 
@@ -325,9 +436,21 @@ _WEB_UI_HTML = """<!DOCTYPE html>
       const approveBtn = document.getElementById("approve-btn");
       const approveError = document.getElementById("approve-error");
       const approveSuccess = document.getElementById("approve-success");
+      const artifactTools = document.getElementById("artifact-tools");
+      const downloadArtifactLink = document.getElementById("download-artifact-link");
+      const versionFromSelect = document.getElementById("version-from-select");
+      const versionToSelect = document.getElementById("version-to-select");
+      const compareVersionsBtn = document.getElementById("compare-versions-btn");
+      const diffError = document.getElementById("diff-error");
+      const diffOutput = document.getElementById("diff-output");
+
+      const refreshHistoryBtn = document.getElementById("refresh-history-btn");
+      const historyError = document.getElementById("history-error");
+      const historyList = document.getElementById("history-list");
 
       let currentSessionId = null;
       let currentUserId = "default_user";
+      let currentArtifactFilename = "adr.md";
 
       function showAlert(el, message) {
         el.textContent = message;
@@ -469,8 +592,184 @@ _WEB_UI_HTML = """<!DOCTYPE html>
         adrCard.classList.remove("hidden");
       }
 
-      function renderPublishedArtifact(artifact) {
+      function buildArtifactUrl(sessionId, userId, filename, extraParams) {
+        const params = new URLSearchParams({
+          user_id: userId || "default_user",
+          filename: filename || "adr.md",
+        });
+        if (extraParams) {
+          for (const [key, val] of Object.entries(extraParams)) {
+            if (val !== undefined && val !== null) {
+              params.set(key, String(val));
+            }
+          }
+        }
+        return "/sessions/" + encodeURIComponent(sessionId) + "/artifact?" + params.toString();
+      }
+
+      function computeLineDiff(leftLines, rightLines) {
+        const m = leftLines.length;
+        const n = rightLines.length;
+        const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+        for (let i = m - 1; i >= 0; i -= 1) {
+          for (let j = n - 1; j >= 0; j -= 1) {
+            if (leftLines[i] === rightLines[j]) {
+              dp[i][j] = dp[i + 1][j + 1] + 1;
+            } else {
+              dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+            }
+          }
+        }
+        const diff = [];
+        let i = 0;
+        let j = 0;
+        while (i < m && j < n) {
+          if (leftLines[i] === rightLines[j]) {
+            diff.push({ kind: "ctx", text: "  " + leftLines[i] });
+            i += 1;
+            j += 1;
+          } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+            diff.push({ kind: "del", text: "- " + leftLines[i] });
+            i += 1;
+          } else {
+            diff.push({ kind: "add", text: "+ " + rightLines[j] });
+            j += 1;
+          }
+        }
+        while (i < m) {
+          diff.push({ kind: "del", text: "- " + leftLines[i] });
+          i += 1;
+        }
+        while (j < n) {
+          diff.push({ kind: "add", text: "+ " + rightLines[j] });
+          j += 1;
+        }
+        return diff;
+      }
+
+      function renderDiffLines(diffLines) {
+        diffOutput.replaceChildren();
+        for (const entry of diffLines) {
+          const lineEl = document.createElement("div");
+          lineEl.className = "diff-line diff-" + entry.kind;
+          lineEl.textContent = entry.text;
+          diffOutput.appendChild(lineEl);
+        }
+        diffOutput.classList.remove("hidden");
+      }
+
+      async function refreshArtifactVersions(sessionId, userId, filename) {
+        hideAlert(diffError);
+        diffOutput.classList.add("hidden");
+        versionFromSelect.replaceChildren();
+        versionToSelect.replaceChildren();
+        compareVersionsBtn.disabled = true;
+        currentArtifactFilename = filename || "adr.md";
+        downloadArtifactLink.href = buildArtifactUrl(sessionId, userId, currentArtifactFilename);
+        downloadArtifactLink.setAttribute("download", currentArtifactFilename);
+        artifactTools.classList.remove("hidden");
+
+        try {
+          const url = buildArtifactUrl(sessionId, userId, currentArtifactFilename, {
+            list_versions: "true",
+          });
+          const response = await fetch(url);
+          const data = await response.json();
+          if (currentSessionId !== sessionId) {
+            return;
+          }
+          if (!response.ok) {
+            const msg =
+              (data.code || "artifact_error") + ": " + (data.message || "Failed to list versions.");
+            throw new Error(msg);
+          }
+          const versions = Array.isArray(data.versions) ? data.versions : [];
+          versionFromSelect.replaceChildren();
+          versionToSelect.replaceChildren();
+          for (const ver of versions) {
+            const optFrom = document.createElement("option");
+            optFrom.value = String(ver);
+            optFrom.textContent = "v" + String(ver);
+            versionFromSelect.appendChild(optFrom);
+
+            const optTo = document.createElement("option");
+            optTo.value = String(ver);
+            optTo.textContent = "v" + String(ver);
+            versionToSelect.appendChild(optTo);
+          }
+          if (versions.length >= 2) {
+            versionFromSelect.value = String(versions[versions.length - 2]);
+            versionToSelect.value = String(versions[versions.length - 1]);
+            compareVersionsBtn.disabled = false;
+          } else if (versions.length === 1) {
+            versionFromSelect.value = String(versions[0]);
+            versionToSelect.value = String(versions[0]);
+          }
+        } catch (err) {
+          if (currentSessionId === sessionId) {
+            showAlert(diffError, err instanceof Error ? err.message : String(err));
+          }
+        }
+      }
+
+      async function loadHistory(userId) {
+        hideAlert(historyError);
+        const resolvedUser = (userId || "default_user").trim() || "default_user";
+        try {
+          const params = new URLSearchParams({ user_id: resolvedUser });
+          const response = await fetch("/sessions?" + params.toString());
+          const data = await response.json();
+          if (!response.ok) {
+            const msg =
+              (data.code || "history_error") + ": " + (data.message || "Failed to load history.");
+            throw new Error(msg);
+          }
+          const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+          historyList.replaceChildren();
+          if (sessions.length === 0) {
+            const emptyEl = document.createElement("li");
+            emptyEl.className = "muted";
+            emptyEl.textContent = "No sessions found for " + resolvedUser + ".";
+            historyList.appendChild(emptyEl);
+            return;
+          }
+          for (const item of sessions) {
+            const li = document.createElement("li");
+            li.className = "history-item";
+            const btn = document.createElement("button");
+            btn.type = "button";
+
+            const leftSpan = document.createElement("span");
+            leftSpan.textContent =
+              item.session_id + (item.adr_title ? " — " + item.adr_title : "");
+            const rightSpan = document.createElement("span");
+            rightSpan.className = "badge";
+            rightSpan.textContent = item.session_status || "unknown";
+
+            btn.appendChild(leftSpan);
+            btn.appendChild(rightSpan);
+            btn.addEventListener("click", async function () {
+              hideAlert(submitError);
+              sessionIdInput.value = item.session_id;
+              currentUserId = item.user_id || resolvedUser;
+              userIdInput.value = currentUserId;
+              try {
+                await loadSession(item.session_id, currentUserId);
+              } catch (err) {
+                showAlert(submitError, err instanceof Error ? err.message : String(err));
+              }
+            });
+            li.appendChild(btn);
+            historyList.appendChild(li);
+          }
+        } catch (err) {
+          showAlert(historyError, err instanceof Error ? err.message : String(err));
+        }
+      }
+
+      async function renderPublishedArtifact(artifact) {
         if (!artifact || typeof artifact !== "object") {
+          artifactTools.classList.add("hidden");
           return;
         }
         const filename = artifact.filename || "adr.md";
@@ -479,6 +778,9 @@ _WEB_UI_HTML = """<!DOCTYPE html>
           approveSuccess,
           "Session completed. Published artifact: " + filename + " (version " + version + ")."
         );
+        if (currentSessionId) {
+          await refreshArtifactVersions(currentSessionId, currentUserId, filename);
+        }
       }
 
       async function loadSession(sessionId, userId) {
@@ -503,10 +805,12 @@ _WEB_UI_HTML = """<!DOCTYPE html>
 
         if (data.hitl_approved && data.published_artifact) {
           approveBtn.disabled = true;
-          renderPublishedArtifact(data.published_artifact);
+          await renderPublishedArtifact(data.published_artifact);
         } else {
           approveBtn.disabled = false;
           hideAlert(approveSuccess);
+          artifactTools.classList.add("hidden");
+          diffOutput.classList.add("hidden");
         }
       }
 
@@ -647,6 +951,7 @@ _WEB_UI_HTML = """<!DOCTYPE html>
           }
           await readSseStream(response);
           streamStatus.textContent = "Stream finished.";
+          await loadHistory(currentUserId);
         } catch (err) {
           showAlert(submitError, err instanceof Error ? err.message : String(err));
           streamStatus.textContent = "Failed.";
@@ -707,12 +1012,74 @@ _WEB_UI_HTML = """<!DOCTYPE html>
             throw new Error(msg);
           }
           setSessionStatus(data.session_id, data.session_status);
-          renderPublishedArtifact(data.published_artifact);
+          await renderPublishedArtifact(data.published_artifact);
+          await loadHistory(currentUserId);
         } catch (err) {
           approveBtn.disabled = false;
           showAlert(approveError, err instanceof Error ? err.message : String(err));
         }
       });
+
+      compareVersionsBtn.addEventListener("click", async function () {
+        hideAlert(diffError);
+        if (!currentSessionId) {
+          showAlert(diffError, "No active session loaded.");
+          return;
+        }
+        const targetSessionId = currentSessionId;
+        const fromVersion = versionFromSelect.value;
+        const toVersion = versionToSelect.value;
+        if (fromVersion === "" || toVersion === "") {
+          showAlert(diffError, "Select two versions to compare.");
+          return;
+        }
+        try {
+          const [leftResp, rightResp] = await Promise.all([
+            fetch(
+              buildArtifactUrl(targetSessionId, currentUserId, currentArtifactFilename, {
+                version: fromVersion,
+              })
+            ),
+            fetch(
+              buildArtifactUrl(targetSessionId, currentUserId, currentArtifactFilename, {
+                version: toVersion,
+              })
+            ),
+          ]);
+          if (currentSessionId !== targetSessionId) {
+            return;
+          }
+          if (!leftResp.ok || !rightResp.ok) {
+            const failedResp = !leftResp.ok ? leftResp : rightResp;
+            let errMsg = "Failed to fetch artifact versions for diff.";
+            try {
+              const errData = await failedResp.json();
+              errMsg = (errData.code || "diff_error") + ": " + (errData.message || errMsg);
+            } catch (_parseErr) {
+              // Keep fallback message when response body is not JSON.
+            }
+            throw new Error(errMsg);
+          }
+          const [leftText, rightText] = await Promise.all([leftResp.text(), rightResp.text()]);
+          if (currentSessionId !== targetSessionId) {
+            return;
+          }
+          const diffLines = computeLineDiff(leftText.split("\\n"), rightText.split("\\n"));
+          renderDiffLines(diffLines);
+        } catch (err) {
+          if (currentSessionId === targetSessionId) {
+            diffOutput.classList.add("hidden");
+            showAlert(diffError, err instanceof Error ? err.message : String(err));
+          }
+        }
+      });
+
+      refreshHistoryBtn.addEventListener("click", function () {
+        currentUserId = userIdInput.value.trim() || "default_user";
+        loadHistory(currentUserId);
+      });
+
+      loadHistory(currentUserId);
     })();
   </script>
 </body>
