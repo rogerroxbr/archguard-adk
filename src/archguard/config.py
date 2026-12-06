@@ -27,6 +27,10 @@ class ArchGuardSettings(BaseSettings):
         default="sqlite+aiosqlite:///./archguard_sessions.db",
         description="SQLAlchemy database URL for ADK DatabaseSessionService.",
     )
+    artifact_dir: str = Field(
+        default="./.archguard_artifacts",
+        description="Directory path for local ADK FileArtifactService storage.",
+    )
     chroma_persist_dir: str = Field(
         default="./.archguard_chroma",
         description="Directory path for embedded ChromaDB persistence.",
@@ -64,6 +68,7 @@ class ArchGuardSettings(BaseSettings):
         "model_fast",
         "model_reasoning",
         "session_db_url",
+        "artifact_dir",
         "chroma_persist_dir",
         "chroma_collection_name",
     )

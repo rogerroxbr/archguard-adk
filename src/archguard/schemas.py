@@ -212,3 +212,10 @@ class CriticVerdict(BaseModel):
         default_factory=list,
         description="Actionable instructions for adr_writer on the next iteration.",
     )
+
+
+def validate_state_model[ModelT: BaseModel](raw: object, model_cls: type[ModelT]) -> ModelT:
+    """Validate a raw Session.state value (dict or JSON string) into a Pydantic model."""
+    if isinstance(raw, str):
+        return model_cls.model_validate_json(raw)
+    return model_cls.model_validate(raw)

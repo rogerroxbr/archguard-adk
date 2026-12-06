@@ -1,8 +1,10 @@
 """ADK Runner, SQLite session persistence, input validation, and OTel tracing."""
 
 import time
+from pathlib import Path
 
 from google.adk.agents import BaseAgent
+from google.adk.artifacts import BaseArtifactService, FileArtifactService
 from google.adk.runners import Runner
 from google.adk.sessions import DatabaseSessionService, Session
 from google.genai import types
@@ -41,20 +43,31 @@ def create_session_service(settings: ArchGuardSettings | None = None) -> Databas
         ) from exc
 
 
+def create_artifact_service(settings: ArchGuardSettings | None = None) -> FileArtifactService:
+    """Create a FileArtifactService backed by the configured artifact directory."""
+    resolved_settings = settings or get_settings()
+    artifact_path = Path(resolved_settings.artifact_dir)
+    artifact_path.mkdir(parents=True, exist_ok=True)
+    return FileArtifactService(root_dir=artifact_path)
+
+
 def create_runner(
     *,
     agent: BaseAgent | None = None,
     session_service: DatabaseSessionService | None = None,
+    artifact_service: BaseArtifactService | None = None,
     app_name: str = "archguard",
     settings: ArchGuardSettings | None = None,
 ) -> Runner:
-    """Create an ADK Runner with auto_create_session enabled."""
+    """Create an ADK Runner with persistent session and artifact services."""
     resolved_session_service = session_service or create_session_service(settings=settings)
+    resolved_artifact_service = artifact_service or create_artifact_service(settings=settings)
     resolved_agent = agent or build_root_agent(settings=settings)
     return Runner(
         app_name=app_name,
         agent=resolved_agent,
         session_service=resolved_session_service,
+        artifact_service=resolved_artifact_service,
         auto_create_session=True,
     )
 
