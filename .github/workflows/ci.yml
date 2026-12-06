@@ -16,6 +16,8 @@ concurrency:
 jobs:
   quality-and-evals:
     runs-on: ubuntu-latest
+    env:
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -35,16 +37,14 @@ jobs:
         run: uv run pytest -q
 
       - name: Seed local ChromaDB policies for live adk eval
-        if: ${{ secrets.GOOGLE_API_KEY != '' }}
+        if: ${{ env.GOOGLE_API_KEY != '' }}
         run: >
           uv run python -c "from archguard.tools.rag_tool import index_policies;
           index_policies([{'id': 'POL-SEC-01', 'source': 'POL-SEC-01',
           'text': 'Enforce row-level tenant isolation and immutable audit trails.'}])"
 
       - name: Run live adk eval when GOOGLE_API_KEY is set
-        if: ${{ secrets.GOOGLE_API_KEY != '' }}
-        env:
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+        if: ${{ env.GOOGLE_API_KEY != '' }}
         run: >
           uv run adk eval src/archguard evals/archguard.evalset.json
           --config_file_path evals/test_config.json
