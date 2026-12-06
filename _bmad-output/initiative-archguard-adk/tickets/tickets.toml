@@ -25,3 +25,12 @@ description = "Publicação de ADR exige aprovação humana via endpoint REST co
 covers = ["CAP-4", "CAP-5"]
 okrs = ["OKR-1", "OKR-2", "OKR-3", "OKR-4"]
 after = [{ epic = 1, needs = "DatabaseSessionService and PII guardrail" }, { epic = 2, needs = "adr_draft (ADRDocument) and adr_synthesis_loop" }]
+
+[[epic]]
+id = 4
+slug = "epic-web-ui-rfp-adr"
+title = "Web UI for RFP Submission & ADR Review"
+description = "Interface web servida pelo FastAPI em / para submeter propostas/RFPs, acompanhar etapas via SSE, revisar e aprovar ADRs (HITL), consultar histórico e baixar versões."
+covers = ["CAP-6"]
+okrs = ["OKR-1", "OKR-4"]
+after = [{ epic = 3, needs = "FastAPI SSE endpoints, POST /sessions/{id}/approve, and FileArtifactService" }]
