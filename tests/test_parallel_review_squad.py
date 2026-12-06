@@ -13,6 +13,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace import StatusCode
 from pydantic import Field, ValidationError
 
 from archguard import agent as agent_module
@@ -131,6 +132,9 @@ def test_review_finding_and_specialist_review_validation() -> None:
     with pytest.raises(ValidationError):
         SpecialistReview(specialist="   ", summary="Valid summary")
 
+    with pytest.raises(ValidationError):
+        SpecialistReview(specialist="unknown_domain", summary="Valid summary")  # type: ignore[arg-type]
+
 
 def test_parallel_review_squad_structure_guardrails_and_tier_routing() -> None:
     assert isinstance(root_agent, SequentialAgent)
@@ -238,10 +242,12 @@ async def test_root_agent_runs_intake_then_parallel_specialists_and_records_safe
                 for part in (msg.parts or [])
                 if part.text
             )
-            assert "123.456.789-01" not in sent_text
-            assert "sec-lead@corp-example.com" not in sent_text
-            assert "secret_bearer_token_999" not in sent_text
-            assert "sk-1234567890abcdef1234567890abcdef" not in sent_text
+            sys_instruction = str(getattr(req.config, "system_instruction", "") or "")
+            combined = f"{sent_text} {sys_instruction}"
+            assert "123.456.789-01" not in combined
+            assert "sec-lead@corp-example.com" not in combined
+            assert "secret_bearer_token_999" not in combined
+            assert "sk-1234567890abcdef1234567890abcdef" not in combined
 
         spans = [s for s in exporter.get_finished_spans() if s.name == "archguard.parallel_review"]
         assert len(spans) == 1
@@ -380,6 +386,75 @@ async def test_parallel_squad_raises_validation_error_on_malformed_specialist_ou
         assert len(spans) == 1
         assert spans[0].attributes is not None
         assert isinstance(spans[0].attributes["archguard.duration_ms"], float)
+        assert len(spans[0].events) == 0
+    finally:
+        await session_service.db_engine.dispose()
+
+
+async def test_parallel_squad_requires_proposal_spec_and_marks_error_span(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(
+        agent_module,
+        "_TRACER",
+        trace.get_tracer("archguard.agent", tracer_provider=provider),
+    )
+
+    fake_llm = _RoutingFakeLlm(malformed_for_specialist="finops")
+    squad = build_parallel_review_squad(model=fake_llm)
+    db_url = f"sqlite+aiosqlite:///{(tmp_path / 'err_span.db').as_posix()}"
+    session_service = create_session_service(ArchGuardSettings(session_db_url=db_url))
+
+    try:
+        await session_service.create_session(
+            app_name="archguard",
+            user_id="user-4",
+            session_id="sess-no-spec",
+            state={},
+        )
+        runner = Runner(
+            app_name="archguard",
+            agent=squad,
+            session_service=session_service,
+        )
+        trigger = types.Content(
+            role="user",
+            parts=[types.Part.from_text(text="Run.")],
+        )
+        with pytest.raises(ValueError, match="proposal_spec"):
+            async for _ in runner.run_async(
+                user_id="user-4",
+                session_id="sess-no-spec",
+                new_message=trigger,
+            ):
+                pass
+
+        await session_service.create_session(
+            app_name="archguard",
+            user_id="user-4",
+            session_id="sess-err-span",
+            state={
+                "proposal_spec": ProposalSpec(
+                    title="Payments",
+                    summary="Valid summary",
+                ).model_dump()
+            },
+        )
+        with pytest.raises(ValidationError):
+            async for _ in runner.run_async(
+                user_id="user-4",
+                session_id="sess-err-span",
+                new_message=trigger,
+            ):
+                pass
+
+        spans = [s for s in exporter.get_finished_spans() if s.name == "archguard.parallel_review"]
+        assert len(spans) == 1
+        assert spans[0].status.status_code == StatusCode.ERROR
         assert len(spans[0].events) == 0
     finally:
         await session_service.db_engine.dispose()

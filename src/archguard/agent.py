@@ -9,6 +9,7 @@ from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event
 from google.adk.tools import ToolContext
 from opentelemetry import trace
+from opentelemetry.trace import StatusCode
 
 from archguard.callbacks.pii_guardrail import redact_pii_before_model
 from archguard.config import ArchGuardSettings, get_settings
@@ -33,20 +34,29 @@ _INTAKE_INSTRUCTION = (
     "Nunca invente informações ou normas ausentes; registre lacunas em `open_questions`."
 )
 
+
+def _specialist_instruction(role_title: str, focus: str, specialist_id: str) -> str:
+    return (
+        f"Você é o revisor especialista de {role_title} do ArchGuard. "
+        "Analise a especificação da proposta em `{proposal_spec}` e o contexto normativo "
+        f"em `{{policy_context?}}`. Avalie {focus}. "
+        f"Produza um SpecialistReview com `specialist='{specialist_id}'`, achados priorizados "
+        "de P0 a P3, recomendações acionáveis, `policy_references` aplicáveis e "
+        "`open_questions` para lacunas. Nunca invente normas ausentes."
+    )
+
+
 _SPECIALIST_CONFIGS: tuple[dict[str, str], ...] = (
     {
         "name": "architecture_reviewer",
         "tier": "reasoning",
         "output_key": "arch_review",
         "description": "Evaluates system architecture, resilience, coupling, and scalability.",
-        "instruction": (
-            "Você é o revisor especialista de Arquitetura de Sistemas do ArchGuard. "
-            "Analise a especificação da proposta em `{proposal_spec}` e o contexto normativo "
-            "em `{policy_context?}`. Avalie acoplamento, escalabilidade, resiliência, "
-            "fronteiras de serviço, observabilidade e aderência às políticas internas. "
-            "Produza um SpecialistReview com `specialist='architecture'`, achados priorizados "
-            "de P0 a P3, recomendações acionáveis, `policy_references` aplicáveis e "
-            "`open_questions` para lacunas. Nunca invente normas ausentes."
+        "instruction": _specialist_instruction(
+            "Arquitetura de Sistemas",
+            "acoplamento, escalabilidade, resiliência, fronteiras de serviço, "
+            "observabilidade e aderência às políticas internas",
+            "architecture",
         ),
     },
     {
@@ -54,14 +64,11 @@ _SPECIALIST_CONFIGS: tuple[dict[str, str], ...] = (
         "tier": "reasoning",
         "output_key": "sec_review",
         "description": "Evaluates security controls, trust boundaries, and LGPD compliance.",
-        "instruction": (
-            "Você é o revisor especialista de Segurança e Conformidade (LGPD) do ArchGuard. "
-            "Analise a especificação da proposta em `{proposal_spec}` e o contexto normativo "
-            "em `{policy_context?}`. Avalie fronteiras de confiança, proteção de PII, "
-            "criptografia, autenticação/autorização, trilha de auditoria e conformidade LGPD. "
-            "Produza um SpecialistReview com `specialist='security_compliance'`, achados "
-            "priorizados de P0 a P3, recomendações acionáveis, `policy_references` aplicáveis "
-            "e `open_questions` para lacunas. Nunca invente normas ausentes."
+        "instruction": _specialist_instruction(
+            "Segurança e Conformidade (LGPD)",
+            "fronteiras de confiança, proteção de PII, criptografia, "
+            "autenticação/autorização, trilha de auditoria e conformidade LGPD",
+            "security_compliance",
         ),
     },
     {
@@ -69,14 +76,11 @@ _SPECIALIST_CONFIGS: tuple[dict[str, str], ...] = (
         "tier": "fast",
         "output_key": "finops_review",
         "description": "Evaluates cloud cost efficiency, capacity sizing, and FinOps risks.",
-        "instruction": (
-            "Você é o revisor especialista de FinOps e Eficiência de Custos do ArchGuard. "
-            "Analise a especificação da proposta em `{proposal_spec}` e o contexto normativo "
-            "em `{policy_context?}`. Avalie custos de computação, armazenamento, transferência "
-            "de dados, chamadas de API/LLM, dimensionamento e riscos financeiros. "
-            "Produza um SpecialistReview com `specialist='finops'`, achados priorizados "
-            "de P0 a P3, recomendações acionáveis, `policy_references` aplicáveis e "
-            "`open_questions` para lacunas. Nunca invente normas ausentes."
+        "instruction": _specialist_instruction(
+            "FinOps e Eficiência de Custos",
+            "custos de computação, armazenamento, transferência de dados, "
+            "chamadas de API/LLM, dimensionamento e riscos financeiros",
+            "finops",
         ),
     },
 )
@@ -86,7 +90,7 @@ def _build_intake_tools(settings: ArchGuardSettings) -> list[Any]:
     """Bind ArchGuardSettings into ADK-compatible tool wrappers without exposing settings."""
 
     def retrieve_policy_tool(query: str, tool_context: ToolContext | None = None) -> dict[str, Any]:
-        """Query embedded ChromaDB for internal policies and update Session.state."""
+        """Query embedded ChromaDB for internal policies and update policy_context."""
         return retrieve_policy(query, tool_context=tool_context, settings=settings)
 
     def evaluate_retrieval_tool(
@@ -107,7 +111,11 @@ def _build_intake_tools(settings: ArchGuardSettings) -> list[Any]:
         tool_context: ToolContext | None = None,
     ) -> dict[str, Any]:
         """Query read-only MCP docs on RAG insufficiency, degrading cleanly on failure."""
-        return await query_mcp_with_fallback(query, tool_context=tool_context, settings=settings)
+        return await query_mcp_with_fallback(
+            query,
+            tool_context=tool_context,
+            settings=settings,
+        )
 
     retrieve_policy_tool.__name__ = "retrieve_policy"
     evaluate_retrieval_tool.__name__ = "evaluate_retrieval"
@@ -116,24 +124,32 @@ def _build_intake_tools(settings: ArchGuardSettings) -> list[Any]:
 
 
 class _TracedParallelAgent(ParallelAgent):
-    """ParallelAgent that records an OTel stage span without PII or exception events."""
+    """ParallelAgent that records PII-free stage latency via OpenTelemetry."""
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event]:
+        if "proposal_spec" not in ctx.session.state:
+            raise ValueError(
+                "Session.state['proposal_spec'] is required before running parallel_review_squad."
+            )
+
         start_time = time.perf_counter()
-        with _TRACER.start_as_current_span(
-            "archguard.parallel_review",
-            record_exception=False,
-        ) as span:
-            span.set_attribute("archguard.stage", "parallel_review")
-            session_id = getattr(getattr(ctx, "session", None), "id", None)
-            if isinstance(session_id, str) and session_id:
-                span.set_attribute("archguard.session_id", session_id)
-            try:
-                async for event in super()._run_async_impl(ctx):
-                    yield event
-            finally:
-                elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-                span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
+        # Use start_span (without contextvars token) so async yields never leak tokens.
+        span = _TRACER.start_span("archguard.parallel_review")
+        span.set_attribute("archguard.stage", "parallel_review")
+        session_id = getattr(getattr(ctx, "session", None), "id", None)
+        if isinstance(session_id, str) and session_id:
+            span.set_attribute("archguard.session_id", session_id)
+
+        try:
+            async for event in super()._run_async_impl(ctx):
+                yield event
+        except Exception:
+            span.set_status(StatusCode.ERROR)
+            raise
+        finally:
+            elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+            span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
+            span.end()
 
 
 def _resolve_model(
@@ -148,7 +164,9 @@ def _resolve_model(
         return model
     if tier == "reasoning":
         return model_reasoning if model_reasoning is not None else settings.model_reasoning
-    return model_fast if model_fast is not None else settings.model_fast
+    if tier == "fast":
+        return model_fast if model_fast is not None else settings.model_fast
+    raise ValueError(f"Unsupported capability tier: {tier}")
 
 
 def build_intake_agent(
@@ -243,10 +261,6 @@ def build_root_agent(
     )
 
 
-intake_and_research_agent = build_intake_agent()
-parallel_review_squad = build_parallel_review_squad()
-root_agent = SequentialAgent(
-    name="archguard_orchestrator",
-    description="Deterministic orchestrator for ArchGuard proposal auditing.",
-    sub_agents=[intake_and_research_agent, parallel_review_squad],
-)
+root_agent = build_root_agent()
+intake_and_research_agent = root_agent.sub_agents[0]
+parallel_review_squad = root_agent.sub_agents[1]

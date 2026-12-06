@@ -1,17 +1,32 @@
 """Typed Pydantic v2 contracts stored in ADK Session.state."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field
 
 SeverityLevel = Literal["P0", "P1", "P2", "P3"]
+SpecialistDomain = Literal["architecture", "security_compliance", "finops"]
+
+
+def _strip_non_empty(value: str) -> str:
+    stripped = value.strip()
+    if not stripped:
+        raise ValueError("Field must not be empty or whitespace-only.")
+    return stripped
+
+
+NonEmptyStr = Annotated[str, AfterValidator(_strip_non_empty)]
 
 
 class ProposalSpec(BaseModel):
     """Structured technical proposal specification extracted during intake."""
 
-    title: str = Field(..., min_length=1, description="Concise title of the technical proposal.")
-    summary: str = Field(..., min_length=1, description="Executive summary of the proposed change.")
+    title: NonEmptyStr = Field(..., min_length=1, description="Concise title of the proposal.")
+    summary: NonEmptyStr = Field(
+        ...,
+        min_length=1,
+        description="Executive summary of the proposed change.",
+    )
     components: list[str] = Field(
         default_factory=list,
         description="Affected or proposed services, modules, and infrastructure components.",
@@ -32,14 +47,6 @@ class ProposalSpec(BaseModel):
         default_factory=list,
         description="Ambiguities or missing details identified during intake.",
     )
-
-    @field_validator("title", "summary")
-    @classmethod
-    def _strip_required_text(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("Field must not be empty or whitespace-only.")
-        return stripped
 
 
 class PolicyContext(BaseModel):
@@ -70,13 +77,13 @@ class ReviewFinding(BaseModel):
         ...,
         description="Finding severity: P0 (blocker), P1 (high), P2 (medium), or P3 (low).",
     )
-    title: str = Field(..., min_length=1, description="Concise title of the finding.")
-    description: str = Field(
+    title: NonEmptyStr = Field(..., min_length=1, description="Concise title of the finding.")
+    description: NonEmptyStr = Field(
         ...,
         min_length=1,
         description="Technical rationale and impact of the finding.",
     )
-    recommendation: str = Field(
+    recommendation: NonEmptyStr = Field(
         ...,
         min_length=1,
         description="Actionable mitigation or architectural adjustment.",
@@ -86,26 +93,15 @@ class ReviewFinding(BaseModel):
         description="Internal policy IDs or external normative sources supporting this finding.",
     )
 
-    @field_validator("title", "description", "recommendation")
-    @classmethod
-    def _strip_required_text(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("Field must not be empty or whitespace-only.")
-        return stripped
-
 
 class SpecialistReview(BaseModel):
     """Structured review produced by a domain specialist in parallel_review_squad."""
 
-    specialist: str = Field(
+    specialist: SpecialistDomain = Field(
         ...,
-        min_length=1,
-        description=(
-            "Specialist domain identifier (e.g., architecture, security_compliance, finops)."
-        ),
+        description="Specialist domain identifier: architecture, security_compliance, or finops.",
     )
-    summary: str = Field(
+    summary: NonEmptyStr = Field(
         ...,
         min_length=1,
         description="Executive summary of the specialist assessment.",
@@ -126,11 +122,3 @@ class SpecialistReview(BaseModel):
         default_factory=list,
         description="Unresolved questions or missing evidence requiring clarification.",
     )
-
-    @field_validator("specialist", "summary")
-    @classmethod
-    def _strip_required_text(cls, value: str) -> str:
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("Field must not be empty or whitespace-only.")
-        return stripped

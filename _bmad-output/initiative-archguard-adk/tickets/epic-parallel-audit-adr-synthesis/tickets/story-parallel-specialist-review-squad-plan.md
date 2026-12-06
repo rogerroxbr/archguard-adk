@@ -82,3 +82,14 @@ context:
 **Commands:**
 - `uv run ruff check .` -- expected: exit 0, zero lint errors
 - `uv run pytest -q` -- expected: all E01 and Story 2.1 tests pass
+
+
+## Code Review
+
+### 2026-12-06 (PR #3)
+**Code review complete.** 0 `decision-needed`, 5 `patch`, 0 `defer`, 5 rejected.
+
+- [x] [Review][Patch] Use `start_span` + `StatusCode.ERROR` in `_TracedParallelAgent` (no `contextvars` across `yield`) and require `proposal_spec` in `Session.state` [src/archguard/agent.py:129]
+- [x] [Review][Patch] Deduplicate `_strip_required_text` into `NonEmptyStr` and constrain `SpecialistReview.specialist` to `SpecialistDomain` [src/archguard/schemas.py:8]
+- [x] [Review][Patch] Deduplicate `root_agent` via `build_root_agent()`, extract `_specialist_instruction()`, and validate `tier` in `_resolve_model` [src/archguard/agent.py:39]
+- [x] [Review][Patch] Assert PII redaction on `system_instruction`, error span `StatusCode.ERROR`, missing `proposal_spec`, and invalid `SpecialistDomain` [tests/test_parallel_review_squad.py:130]
