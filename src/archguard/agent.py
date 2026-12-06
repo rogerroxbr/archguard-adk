@@ -12,13 +12,20 @@ from google.adk.tools import ToolContext
 from google.genai import types
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
-from pydantic import BaseModel
 
+from archguard.callbacks.hitl_gate import require_architect_approval
 from archguard.callbacks.pii_guardrail import redact_pii_before_model
 from archguard.config import ArchGuardSettings, get_settings
-from archguard.schemas import ADRDocument, CriticVerdict, ProposalSpec, SpecialistReview
+from archguard.schemas import (
+    ADRDocument,
+    CriticVerdict,
+    ProposalSpec,
+    SpecialistReview,
+    validate_state_model,
+)
 from archguard.tools import (
     evaluate_retrieval,
+    publish_adr_artifact,
     query_mcp_with_fallback,
     retrieve_policy,
 )
@@ -151,10 +158,12 @@ _QUALITY_GATE_CRITIC_INSTRUCTION = (
 )
 
 
-def _validate_state_model[ModelT: BaseModel](raw: object, model_cls: type[ModelT]) -> ModelT:
-    if isinstance(raw, str):
-        return model_cls.model_validate_json(raw)
-    return model_cls.model_validate(raw)
+_ADR_PUBLISHER_INSTRUCTION = (
+    "Você é o agente publicador de ADR do ArchGuard. "
+    "Chame a ferramenta `publish_adr_artifact` para persistir o rascunho em `{adr_draft?}`. "
+    "Se a ferramenta bloquear a publicação por falta de aprovação humana (`awaiting_hitl`), "
+    "informe claramente que a sessão aguarda aprovação via `POST /sessions/<session_id>/approve`."
+)
 
 
 def _find_ungrounded_p0_p1_risks(adr_draft: ADRDocument) -> list[str]:
@@ -180,13 +189,13 @@ def _enforce_critic_grounding_and_escalation(
     raw_verdict = callback_context.state.get("critic_feedback")
     if raw_verdict is None:
         return None
-    verdict = _validate_state_model(raw_verdict, CriticVerdict)
+    verdict = validate_state_model(raw_verdict, CriticVerdict)
 
     raw_adr = callback_context.state.get("adr_draft")
     if raw_adr is None:
         ungrounded = ["Missing adr_draft in Session.state."]
     else:
-        adr_draft = _validate_state_model(raw_adr, ADRDocument)
+        adr_draft = validate_state_model(raw_adr, ADRDocument)
         ungrounded = _find_ungrounded_p0_p1_risks(adr_draft)
 
     if ungrounded:
@@ -428,6 +437,32 @@ def build_adr_synthesis_loop(
     )
 
 
+def build_adr_publisher_agent(
+    settings: ArchGuardSettings | None = None,
+    *,
+    model: Any | None = None,
+    model_fast: Any | None = None,
+) -> LlmAgent:
+    """Create the HITL-gated ADR publisher LlmAgent (INV-1, INV-2)."""
+    resolved_settings = settings or get_settings()
+    resolved_model = _resolve_model(
+        tier="fast",
+        settings=resolved_settings,
+        model=model,
+        model_fast=model_fast,
+        model_reasoning=None,
+    )
+    return LlmAgent(
+        name="adr_publisher",
+        model=resolved_model,
+        description="Publishes the approved ADRDocument as a versioned artifact after HITL.",
+        instruction=_ADR_PUBLISHER_INSTRUCTION,
+        tools=[publish_adr_artifact],
+        before_model_callback=redact_pii_before_model,
+        before_tool_callback=require_architect_approval,
+    )
+
+
 def build_root_agent(
     settings: ArchGuardSettings | None = None,
     *,
@@ -454,10 +489,15 @@ def build_root_agent(
         model_fast=model_fast,
         model_reasoning=model_reasoning,
     )
+    adr_publisher = build_adr_publisher_agent(
+        settings=resolved_settings,
+        model=model,
+        model_fast=model_fast,
+    )
     return SequentialAgent(
         name="archguard_orchestrator",
         description="Deterministic orchestrator for ArchGuard proposal auditing.",
-        sub_agents=[intake_agent, review_squad, adr_loop],
+        sub_agents=[intake_agent, review_squad, adr_loop, adr_publisher],
     )
 
 
@@ -465,3 +505,4 @@ root_agent = build_root_agent()
 intake_and_research_agent = root_agent.sub_agents[0]
 parallel_review_squad = root_agent.sub_agents[1]
 adr_synthesis_loop = root_agent.sub_agents[2]
+adr_publisher = root_agent.sub_agents[3]

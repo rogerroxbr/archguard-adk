@@ -18,6 +18,7 @@ from pydantic import Field, ValidationError
 
 from archguard import agent as agent_module
 from archguard.agent import (
+    adr_publisher,
     adr_synthesis_loop,
     build_parallel_review_squad,
     build_root_agent,
@@ -113,6 +114,14 @@ class _RoutingFakeLlm(BaseLlm):
                 )
             )
             return
+        elif "publicador de ADR" in sys_instruction:
+            yield LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Session awaiting HITL approval.")],
+                )
+            )
+            return
         else:
             payload = ProposalSpec(
                 title="Event-Driven Payments Gateway",
@@ -186,6 +195,7 @@ def test_parallel_review_squad_structure_guardrails_and_tier_routing() -> None:
         intake_and_research_agent.name,
         parallel_review_squad.name,
         adr_synthesis_loop.name,
+        adr_publisher.name,
     ]
     assert isinstance(parallel_review_squad, ParallelAgent)
 
@@ -279,7 +289,7 @@ async def test_root_agent_runs_intake_then_parallel_specialists_and_records_safe
             parsed = SpecialistReview.model_validate(session.state[key])
             assert parsed.specialist == expected_role
 
-        assert len(fake_llm.captured_requests) == 6
+        assert len(fake_llm.captured_requests) == 7
         for req in fake_llm.captured_requests:
             sent_text = " ".join(
                 part.text
