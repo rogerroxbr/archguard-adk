@@ -252,7 +252,14 @@ def create_app(
                 ):
                     pass
             except Exception as exc:
-                logger.exception("Audit execution failed for session_id=%s", session_id)
+                log_event(
+                    logger,
+                    "api.session.failed",
+                    level=logging.ERROR,
+                    session_id=session_id,
+                    stream=False,
+                    error_type=type(exc).__name__,
+                )
                 raise _ApiError(
                     status_code=500,
                     code="audit_failed",
@@ -313,7 +320,14 @@ def create_app(
                     session_id=session_id,
                 )
             except Exception as exc:
-                logger.exception("Audit stream failed for session_id=%s", session_id)
+                log_event(
+                    logger,
+                    "api.session.failed",
+                    level=logging.ERROR,
+                    session_id=session_id,
+                    stream=True,
+                    error_type=type(exc).__name__,
+                )
                 yield _format_sse(
                     "error",
                     {
@@ -327,12 +341,21 @@ def create_app(
                 return
 
             state = session.state if session is not None else {}
+            session_status = state.get("session_status", "awaiting_hitl")
+            log_event(
+                logger,
+                "api.session.completed",
+                session_id=session_id,
+                stream=True,
+                session_status=session_status,
+                has_adr_draft="adr_draft" in state,
+            )
             yield _format_sse(
                 "completed",
                 {
                     "event": "completed",
                     "session_id": session_id,
-                    "session_status": state.get("session_status", "awaiting_hitl"),
+                    "session_status": session_status,
                     "has_adr_draft": "adr_draft" in state,
                 },
             )
@@ -488,7 +511,13 @@ def create_app(
             ):
                 pass
         except Exception as exc:
-            logger.exception("ADR publisher failed for session_id=%s", session_id)
+            log_event(
+                logger,
+                "api.session.approve_failed",
+                level=logging.ERROR,
+                session_id=session_id,
+                error_type=type(exc).__name__,
+            )
             await _rollback_approval()
             raise _ApiError(
                 status_code=502,
@@ -527,8 +556,12 @@ def create_app(
             logger,
             "api.session.approved",
             session_id=session_id,
-            filename=published_artifact.get("filename"),
-            version=published_artifact.get("version"),
+            filename=published_artifact.get("filename")
+            if isinstance(published_artifact, dict)
+            else None,
+            version=published_artifact.get("version")
+            if isinstance(published_artifact, dict)
+            else None,
         )
         return {
             "session_id": session_id,

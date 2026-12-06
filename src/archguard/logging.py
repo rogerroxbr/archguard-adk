@@ -2,10 +2,27 @@
 
 import json
 import logging
+import math
 from typing import Any
 
 from opentelemetry import trace
 from opentelemetry.trace import Span
+
+from archguard.callbacks.pii_guardrail import redact_text
+
+_RESERVED_FIELDS = frozenset({"event", "trace_id", "span_id", "session_id"})
+
+
+def _sanitize_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _sanitize_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_value(item) for item in value]
+    return value
 
 
 def get_trace_context(span: Span | None = None) -> dict[str, str | None]:
@@ -34,9 +51,9 @@ def log_event(
         "event": event,
         **get_trace_context(span=span),
     }
-    if session_id is not None:
-        payload["session_id"] = session_id
+    if session_id:
+        payload["session_id"] = redact_text(session_id)
     for key, value in fields.items():
-        if value is not None:
-            payload[key] = value
-    logger.log(level, json.dumps(payload, default=str))
+        if key not in _RESERVED_FIELDS and value is not None:
+            payload[key] = _sanitize_value(value)
+    logger.log(level, json.dumps(payload, default=str, allow_nan=False))

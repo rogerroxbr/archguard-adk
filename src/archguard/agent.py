@@ -267,26 +267,41 @@ async def _run_traced_stage(
 
     failed = False
     try:
-        async for event in events:
+        while True:
+            # Attach span only while advancing the inner generator so yield never leaks tokens.
+            with trace.use_span(
+                span,
+                end_on_exit=False,
+                record_exception=False,
+                set_status_on_exception=False,
+            ):
+                try:
+                    event = await events.__anext__()
+                except StopAsyncIteration:
+                    break
             yield event
     except BaseException:
         failed = True
         span.set_status(StatusCode.ERROR)
         raise
     finally:
-        await events.aclose()
-        elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 3)
-        span.set_attribute("archguard.duration_ms", elapsed_ms)
-        log_event(
-            _LOGGER,
-            "stage.failed" if failed else "stage.completed",
-            level=logging.ERROR if failed else logging.INFO,
-            session_id=session_id if isinstance(session_id, str) and session_id else None,
-            span=span,
-            stage=stage,
-            duration_ms=elapsed_ms,
-        )
-        span.end()
+        try:
+            await events.aclose()
+        finally:
+            try:
+                elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 3)
+                span.set_attribute("archguard.duration_ms", elapsed_ms)
+                log_event(
+                    _LOGGER,
+                    "stage.failed" if failed else "stage.completed",
+                    level=logging.ERROR if failed else logging.INFO,
+                    session_id=session_id if isinstance(session_id, str) and session_id else None,
+                    span=span,
+                    stage=stage,
+                    duration_ms=elapsed_ms,
+                )
+            finally:
+                span.end()
 
 
 class _TracedParallelAgent(ParallelAgent):
