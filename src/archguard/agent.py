@@ -4,16 +4,18 @@ import time
 from collections.abc import AsyncGenerator
 from typing import Any
 
-from google.adk.agents import LlmAgent, ParallelAgent, SequentialAgent
+from google.adk.agents import LlmAgent, LoopAgent, ParallelAgent, SequentialAgent
+from google.adk.agents.callback_context import CallbackContext
 from google.adk.agents.invocation_context import InvocationContext
 from google.adk.events import Event
 from google.adk.tools import ToolContext
+from google.genai import types
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 
 from archguard.callbacks.pii_guardrail import redact_pii_before_model
 from archguard.config import ArchGuardSettings, get_settings
-from archguard.schemas import ProposalSpec, SpecialistReview
+from archguard.schemas import ADRDocument, CriticVerdict, ProposalSpec, SpecialistReview
 from archguard.tools import (
     evaluate_retrieval,
     query_mcp_with_fallback,
@@ -123,6 +125,132 @@ def _build_intake_tools(settings: ArchGuardSettings) -> list[Any]:
     return [retrieve_policy_tool, evaluate_retrieval_tool, query_mcp_with_fallback_tool]
 
 
+_ADR_WRITER_INSTRUCTION = (
+    "Você é o redator de ADR do ArchGuard. "
+    "Consolide a especificação em `{proposal_spec}`, o contexto normativo em `{policy_context?}`, "
+    "e os pareceres especialistas em `{arch_review}`, `{sec_review}` e `{finops_review}` em um "
+    "`ADRDocument` estruturado e completo. "
+    "Se houver feedback anterior do crítico em `{critic_feedback?}`, corrija todos os pontos "
+    "apontados antes de finalizar o novo rascunho. "
+    "Garanta que TODO risco P0 e P1 possua uma `mitigation` concreta e ao menos uma fonte "
+    "recuperada em `sources` (INV-5). Nunca invente normas ausentes; registre lacunas em "
+    "`open_questions`."
+)
+
+_QUALITY_GATE_CRITIC_INSTRUCTION = (
+    "Você é o revisor de portão de qualidade (Quality Gate Critic) do ArchGuard. "
+    "Avalie o rascunho em `{adr_draft}` frente ao contexto normativo em `{policy_context?}` "
+    "e produza um `CriticVerdict`. "
+    "Verifique obrigatoriamente (INV-5) se TODO risco P0 e P1 em `adr_draft.risks` cita uma "
+    "`mitigation` concreta e ao menos uma fonte recuperada em `sources`, além da consistência "
+    "geral de `context`, `decision`, `consequences` e `policy_references`. "
+    "Aprove (`approved=True`) somente quando não houver pendências ou riscos P0/P1 sem "
+    "embasamento; caso contrário, defina `approved=False` com `issues`, `ungrounded_risks` e "
+    "`revision_instructions` acionáveis."
+)
+
+
+def _find_ungrounded_p0_p1_risks(adr_draft: ADRDocument) -> list[str]:
+    """Return descriptions of P0/P1 risks missing a concrete mitigation or retrieved source."""
+    ungrounded: list[str] = []
+    for risk in adr_draft.risks:
+        if risk.severity not in ("P0", "P1"):
+            continue
+        missing: list[str] = []
+        if not risk.mitigation or not risk.mitigation.strip():
+            missing.append("mitigation")
+        if not any(isinstance(src, str) and src.strip() for src in risk.sources):
+            missing.append("sources")
+        if missing:
+            ungrounded.append(f"[{risk.severity}] {risk.title}: missing {', '.join(missing)}")
+    return ungrounded
+
+
+def _enforce_critic_grounding_and_escalation(
+    callback_context: CallbackContext,
+) -> types.Content | None:
+    """Deterministically enforce INV-5 on P0/P1 risks before allowing loop escalation."""
+    raw_verdict = callback_context.state.get("critic_feedback")
+    if raw_verdict is None:
+        return None
+    verdict = CriticVerdict.model_validate(raw_verdict)
+
+    raw_adr = callback_context.state.get("adr_draft")
+    if raw_adr is None:
+        ungrounded = ["Missing adr_draft in Session.state."]
+    else:
+        adr_draft = ADRDocument.model_validate(raw_adr)
+        ungrounded = _find_ungrounded_p0_p1_risks(adr_draft)
+
+    if ungrounded:
+        issues = list(verdict.issues)
+        for item in ungrounded:
+            msg = f"INV-5 violation: {item}"
+            if msg not in issues:
+                issues.append(msg)
+        merged_ungrounded = list(dict.fromkeys([*verdict.ungrounded_risks, *ungrounded]))
+        instructions = list(verdict.revision_instructions)
+        inv5_instruction = (
+            "Provide concrete mitigation and retrieved sources for every P0/P1 risk."
+        )
+        if inv5_instruction not in instructions:
+            instructions.append(inv5_instruction)
+
+        rejected = CriticVerdict(
+            approved=False,
+            summary=(
+                "Rejected by deterministic INV-5 gate: P0/P1 risks lack mitigation or source."
+            ),
+            issues=issues,
+            ungrounded_risks=merged_ungrounded,
+            revision_instructions=instructions,
+        )
+        callback_context.state["critic_feedback"] = rejected.model_dump()
+        callback_context.actions.escalate = False
+        return types.Content(
+            role="model",
+            parts=[types.Part.from_text(text=rejected.model_dump_json())],
+        )
+
+    if verdict.approved:
+        callback_context.actions.escalate = True
+        return types.Content(
+            role="model",
+            parts=[types.Part.from_text(text=verdict.model_dump_json())],
+        )
+
+    callback_context.actions.escalate = False
+    return None
+
+
+async def _run_traced_stage(
+    *,
+    ctx: InvocationContext,
+    span_name: str,
+    stage: str,
+    events: AsyncGenerator[Event],
+) -> AsyncGenerator[Event]:
+    """Yield stage events while recording PII-free OpenTelemetry latency."""
+    start_time = time.perf_counter()
+    # Use start_span (without contextvars token) so async yields never leak tokens.
+    span = _TRACER.start_span(span_name)
+    span.set_attribute("archguard.stage", stage)
+    session_id = getattr(getattr(ctx, "session", None), "id", None)
+    if isinstance(session_id, str) and session_id:
+        span.set_attribute("archguard.session_id", session_id)
+
+    try:
+        async for event in events:
+            yield event
+    except Exception:
+        span.set_status(StatusCode.ERROR)
+        raise
+    finally:
+        elapsed_ms = (time.perf_counter() - start_time) * 1000.0
+        span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
+        span.end()
+
+
 class _TracedParallelAgent(ParallelAgent):
     """ParallelAgent that records PII-free stage latency via OpenTelemetry."""
 
@@ -132,24 +260,33 @@ class _TracedParallelAgent(ParallelAgent):
                 "Session.state['proposal_spec'] is required before running parallel_review_squad."
             )
 
-        start_time = time.perf_counter()
-        # Use start_span (without contextvars token) so async yields never leak tokens.
-        span = _TRACER.start_span("archguard.parallel_review")
-        span.set_attribute("archguard.stage", "parallel_review")
-        session_id = getattr(getattr(ctx, "session", None), "id", None)
-        if isinstance(session_id, str) and session_id:
-            span.set_attribute("archguard.session_id", session_id)
+        async for event in _run_traced_stage(
+            ctx=ctx,
+            span_name="archguard.parallel_review",
+            stage="parallel_review",
+            events=super()._run_async_impl(ctx),
+        ):
+            yield event
 
-        try:
-            async for event in super()._run_async_impl(ctx):
-                yield event
-        except Exception:
-            span.set_status(StatusCode.ERROR)
-            raise
-        finally:
-            elapsed_ms = (time.perf_counter() - start_time) * 1000.0
-            span.set_attribute("archguard.duration_ms", round(elapsed_ms, 3))
-            span.end()
+
+class _TracedLoopAgent(LoopAgent):
+    """LoopAgent that records PII-free stage latency via OpenTelemetry."""
+
+    async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event]:
+        for required_key in ("arch_review", "sec_review", "finops_review"):
+            if required_key not in ctx.session.state:
+                raise ValueError(
+                    f"Session.state['{required_key}'] is required before running "
+                    "adr_synthesis_loop."
+                )
+
+        async for event in _run_traced_stage(
+            ctx=ctx,
+            span_name="archguard.adr_synthesis",
+            stage="adr_synthesis",
+            events=super()._run_async_impl(ctx),
+        ):
+            yield event
 
 
 def _resolve_model(
@@ -234,6 +371,54 @@ def build_parallel_review_squad(
     )
 
 
+def build_adr_synthesis_loop(
+    settings: ArchGuardSettings | None = None,
+    *,
+    model: Any | None = None,
+    model_fast: Any | None = None,
+    model_reasoning: Any | None = None,
+) -> LoopAgent:
+    """Create the bounded evaluator-optimizer ADR synthesis LoopAgent (INV-3, INV-4, INV-5)."""
+    resolved_settings = settings or get_settings()
+    adr_writer = LlmAgent(
+        name="adr_writer",
+        model=_resolve_model(
+            tier="reasoning",
+            settings=resolved_settings,
+            model=model,
+            model_fast=model_fast,
+            model_reasoning=model_reasoning,
+        ),
+        description="Consolidates specialist reviews into a grounded ADRDocument.",
+        instruction=_ADR_WRITER_INSTRUCTION,
+        output_schema=ADRDocument,
+        output_key="adr_draft",
+        before_model_callback=redact_pii_before_model,
+    )
+    quality_gate_critic = LlmAgent(
+        name="quality_gate_critic",
+        model=_resolve_model(
+            tier="fast",
+            settings=resolved_settings,
+            model=model,
+            model_fast=model_fast,
+            model_reasoning=model_reasoning,
+        ),
+        description="Verifies ADRDocument completeness and P0/P1 grounding before escalation.",
+        instruction=_QUALITY_GATE_CRITIC_INSTRUCTION,
+        output_schema=CriticVerdict,
+        output_key="critic_feedback",
+        before_model_callback=redact_pii_before_model,
+        after_agent_callback=_enforce_critic_grounding_and_escalation,
+    )
+    return _TracedLoopAgent(
+        name="adr_synthesis_loop",
+        description="Iteratively drafts and critiques the ADRDocument up to 3 cycles.",
+        sub_agents=[adr_writer, quality_gate_critic],
+        max_iterations=3,
+    )
+
+
 def build_root_agent(
     settings: ArchGuardSettings | None = None,
     *,
@@ -254,13 +439,20 @@ def build_root_agent(
         model_fast=model_fast,
         model_reasoning=model_reasoning,
     )
+    adr_loop = build_adr_synthesis_loop(
+        settings=resolved_settings,
+        model=model,
+        model_fast=model_fast,
+        model_reasoning=model_reasoning,
+    )
     return SequentialAgent(
         name="archguard_orchestrator",
         description="Deterministic orchestrator for ArchGuard proposal auditing.",
-        sub_agents=[intake_agent, review_squad],
+        sub_agents=[intake_agent, review_squad, adr_loop],
     )
 
 
 root_agent = build_root_agent()
 intake_and_research_agent = root_agent.sub_agents[0]
 parallel_review_squad = root_agent.sub_agents[1]
+adr_synthesis_loop = root_agent.sub_agents[2]

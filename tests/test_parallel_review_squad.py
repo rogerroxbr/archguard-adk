@@ -18,6 +18,7 @@ from pydantic import Field, ValidationError
 
 from archguard import agent as agent_module
 from archguard.agent import (
+    adr_synthesis_loop,
     build_parallel_review_squad,
     build_root_agent,
     intake_and_research_agent,
@@ -27,7 +28,14 @@ from archguard.agent import (
 from archguard.callbacks.pii_guardrail import redact_pii_before_model
 from archguard.config import ArchGuardSettings
 from archguard.runner import create_session_service
-from archguard.schemas import ProposalSpec, ReviewFinding, SpecialistReview
+from archguard.schemas import (
+    ADRDocument,
+    ADRRisk,
+    CriticVerdict,
+    ProposalSpec,
+    ReviewFinding,
+    SpecialistReview,
+)
 
 
 def _make_specialist_review(specialist: str) -> SpecialistReview:
@@ -69,6 +77,42 @@ class _RoutingFakeLlm(BaseLlm):
             specialist = "security_compliance"
         elif "FinOps" in sys_instruction:
             specialist = "finops"
+        elif "redator de ADR" in sys_instruction:
+            adr = ADRDocument(
+                title="ADR: Event-Driven Payments Gateway",
+                context="Async queue intake with transactional outbox.",
+                decision="Adopt outbox pattern with idempotent consumers.",
+                consequences=["Improved reliability under broker retries."],
+                risks=[
+                    ADRRisk(
+                        severity="P1",
+                        title="Outbox lag",
+                        description="Queue backlog under peak load.",
+                        mitigation="Autoscale workers and alert on lag.",
+                        sources=["POL-ARCH-01"],
+                    )
+                ],
+                policy_references=["POL-ARCH-01"],
+            )
+            yield LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text=adr.model_dump_json())],
+                )
+            )
+            return
+        elif "Quality Gate Critic" in sys_instruction:
+            verdict = CriticVerdict(
+                approved=True,
+                summary="All P0/P1 risks are grounded with mitigations and sources.",
+            )
+            yield LlmResponse(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text=verdict.model_dump_json())],
+                )
+            )
+            return
         else:
             payload = ProposalSpec(
                 title="Event-Driven Payments Gateway",
@@ -141,6 +185,7 @@ def test_parallel_review_squad_structure_guardrails_and_tier_routing() -> None:
     assert [a.name for a in root_agent.sub_agents] == [
         intake_and_research_agent.name,
         parallel_review_squad.name,
+        adr_synthesis_loop.name,
     ]
     assert isinstance(parallel_review_squad, ParallelAgent)
 
@@ -234,7 +279,7 @@ async def test_root_agent_runs_intake_then_parallel_specialists_and_records_safe
             parsed = SpecialistReview.model_validate(session.state[key])
             assert parsed.specialist == expected_role
 
-        assert len(fake_llm.captured_requests) == 4
+        assert len(fake_llm.captured_requests) == 6
         for req in fake_llm.captured_requests:
             sent_text = " ".join(
                 part.text
