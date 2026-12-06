@@ -3,7 +3,7 @@ title: 'Continuous TEA Eval Suite & CI Gates'
 type: feature
 ticket: '2'
 created: '2026-12-06'
-status: built
+status: done
 baseline_revision: '28c6a69c734f856b1c547bd087ac3e794ed3d1d1'
 route: full
 route_source: auto
