@@ -17,7 +17,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic import Field, ValidationError
 
 from archguard import runner as runner_module
-from archguard.agent import build_root_agent
+from archguard.agent import build_intake_agent
 from archguard.config import ArchGuardSettings
 from archguard.runner import run_intake
 from archguard.schemas import PolicyContext, ProposalSpec
@@ -327,7 +327,7 @@ async def test_run_intake_with_rag_hit_skips_mcp_and_records_safe_otel_span(
     )
 
     fake_llm = _ToolCallingIntakeLlm(query="payment idempotency outbox")
-    agent = build_root_agent(settings=isolated_rag_env, model=fake_llm)
+    agent = build_intake_agent(settings=isolated_rag_env, model=fake_llm)
 
     session = await run_intake(
         "Proposal by owner@corp.com (CPF 123.456.789-01) for payment idempotency outbox.",
@@ -374,7 +374,7 @@ async def test_run_intake_with_rag_miss_and_mcp_timeout_degrades_gracefully(
     monkeypatch.setattr(mcp_tools_module, "_execute_mcp_query", _slow_mcp)
 
     fake_llm = _ToolCallingIntakeLlm(query="obscure external regulation")
-    agent = build_root_agent(settings=isolated_rag_env, model=fake_llm)
+    agent = build_intake_agent(settings=isolated_rag_env, model=fake_llm)
 
     session = await run_intake(
         "Proposal requiring obscure external regulation compliance.",
@@ -491,8 +491,7 @@ async def test_non_env_settings_propagate_through_intake_agent_without_direct_mc
     )
 
     fake_llm = _ToolCallingIntakeLlm(query="custom outbox idempotency")
-    agent = build_root_agent(settings=custom_settings, model=fake_llm)
-    intake = agent.sub_agents[0]
+    intake = build_intake_agent(settings=custom_settings, model=fake_llm)
     tool_names = [getattr(t, "__name__", type(t).__name__) for t in intake.tools]
     assert tool_names == ["retrieve_policy", "evaluate_retrieval", "query_mcp_with_fallback"]
 
@@ -500,7 +499,7 @@ async def test_non_env_settings_propagate_through_intake_agent_without_direct_mc
         "Proposal for custom outbox idempotency.",
         session_id="sess-non-env-001",
         settings=custom_settings,
-        agent=agent,
+        agent=intake,
     )
     policy_ctx = PolicyContext.model_validate(session.state["policy_context"])
     assert "policies/custom.md#L1" in policy_ctx.sources
@@ -550,7 +549,7 @@ async def test_non_env_settings_propagate_into_mcp_fallback_on_rag_miss(
     monkeypatch.setattr(mcp_tools_module, "_execute_mcp_query", _capture_mcp)
 
     fake_llm = _ToolCallingIntakeLlm(query="zero trust external standard")
-    agent = build_root_agent(settings=custom_settings, model=fake_llm)
+    agent = build_intake_agent(settings=custom_settings, model=fake_llm)
 
     session = await run_intake(
         "Proposal needing external standard.",
