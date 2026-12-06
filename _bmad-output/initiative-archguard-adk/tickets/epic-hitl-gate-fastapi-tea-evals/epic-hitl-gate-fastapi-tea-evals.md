@@ -25,6 +25,7 @@ after:
   - epic-core-intake-guardrails-rag
   - epic-parallel-audit-adr-synthesis
 refined: true
+status: done
 risk: medium
 ---
 
