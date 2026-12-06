@@ -15,7 +15,11 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic import Field, ValidationError
 
 from archguard import runner as runner_module
-from archguard.agent import build_root_agent, intake_and_research_agent, root_agent
+from archguard.agent import (
+    build_intake_agent,
+    intake_and_research_agent,
+    root_agent,
+)
 from archguard.callbacks.pii_guardrail import redact_pii_before_model
 from archguard.config import ArchGuardSettings
 from archguard.runner import create_runner, create_session_service, run_intake
@@ -95,7 +99,7 @@ def test_create_runner_uses_custom_settings_when_agent_is_none(tmp_path: Path) -
 
 async def test_empty_or_whitespace_input_fails_fast_without_llm_call(tmp_path: Path) -> None:
     fake_llm = _FakeIntakeLlm()
-    agent = build_root_agent(model=fake_llm)
+    agent = build_intake_agent(model=fake_llm)
     db_url = f"sqlite+aiosqlite:///{(tmp_path / 'empty_check.db').as_posix()}"
     settings = ArchGuardSettings(session_db_url=db_url)
 
@@ -125,7 +129,7 @@ async def test_intake_persists_proposal_spec_in_sqlite_and_records_safe_otel_spa
     )
 
     fake_llm = _FakeIntakeLlm()
-    agent = build_root_agent(model=fake_llm)
+    agent = build_intake_agent(model=fake_llm)
     db_path = tmp_path / "archguard_test.db"
     settings = ArchGuardSettings(session_db_url=f"sqlite+aiosqlite:///{db_path.as_posix()}")
 
@@ -202,7 +206,7 @@ def test_policy_context_defaults_and_fields() -> None:
 
 async def test_run_intake_rejects_blank_identifiers(tmp_path: Path) -> None:
     fake_llm = _FakeIntakeLlm()
-    agent = build_root_agent(model=fake_llm)
+    agent = build_intake_agent(model=fake_llm)
     settings = ArchGuardSettings(
         session_db_url=f"sqlite+aiosqlite:///{(tmp_path / 'ids.db').as_posix()}"
     )
@@ -244,7 +248,7 @@ async def test_run_intake_raises_when_proposal_spec_missing_and_records_no_excep
         trace.get_tracer("archguard.runner", tracer_provider=provider),
     )
 
-    agent = build_root_agent(model=_EmptyOutputLlm())
+    agent = build_intake_agent(model=_EmptyOutputLlm())
     settings = ArchGuardSettings(
         session_db_url=f"sqlite+aiosqlite:///{(tmp_path / 'missing_spec.db').as_posix()}"
     )
@@ -261,3 +265,30 @@ async def test_run_intake_raises_when_proposal_spec_missing_and_records_no_excep
     assert len(spans) == 1
     assert len(spans[0].events) == 0
     assert "123.456.789-01" not in str(dict(spans[0].attributes or {}))
+
+
+async def test_run_intake_defaults_to_intake_agent_when_agent_is_none(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_llm = _FakeIntakeLlm()
+    monkeypatch.setattr(
+        runner_module,
+        "build_intake_agent",
+        lambda settings=None: build_intake_agent(settings=settings, model=fake_llm),
+    )
+    settings = ArchGuardSettings(
+        session_db_url=f"sqlite+aiosqlite:///{(tmp_path / 'default_intake.db').as_posix()}"
+    )
+
+    session = await run_intake(
+        "Valid proposal for default intake-only execution.",
+        session_id="sess-default-intake",
+        settings=settings,
+    )
+
+    assert len(fake_llm.captured_requests) == 1
+    assert "proposal_spec" in session.state
+    assert "arch_review" not in session.state
+    assert "sec_review" not in session.state
+    assert "finops_review" not in session.state

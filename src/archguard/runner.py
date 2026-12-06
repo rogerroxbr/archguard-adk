@@ -9,7 +9,7 @@ from google.genai import types
 from opentelemetry import trace
 from pydantic import ValidationError
 
-from archguard.agent import build_root_agent
+from archguard.agent import build_intake_agent, build_root_agent
 from archguard.config import ArchGuardSettings, get_settings
 from archguard.schemas import ProposalSpec
 
@@ -78,8 +78,9 @@ async def run_intake(
     resolved_session_service = session_service or create_session_service(settings=settings)
 
     try:
+        resolved_agent = agent if agent is not None else build_intake_agent(settings=settings)
         runner = create_runner(
-            agent=agent,
+            agent=resolved_agent,
             session_service=resolved_session_service,
             app_name=app_name,
             settings=settings,
