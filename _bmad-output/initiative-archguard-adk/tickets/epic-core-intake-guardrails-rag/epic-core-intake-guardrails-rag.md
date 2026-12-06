@@ -17,6 +17,7 @@ companions:
   - _bmad-output/initiative-archguard-adk/prd-archguard-adk/prd-archguard-adk.md
   - _bmad-output/initiative-archguard-adk/arch-spine-archguard-adk/arch-spine-archguard-adk.md
 after: []
+status: done
 refined: true
 risk: medium
 ---

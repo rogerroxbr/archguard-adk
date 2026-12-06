@@ -1,9 +1,9 @@
 <!-- bmad:context -->
-<!-- Verified 2026-12-05 (greenfield; no git HEAD SHA yet). Managed by bmad-project-context; edits inside this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
+<!-- Verified 2026-12-06 against 1cbf2d7. Managed by bmad-project-context; edits inside this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
 
 ## archguard-adk
 
-Multi-agent technical proposal auditor built with Python and Google Agent Development Kit (ADK) to produce Architecture Decision Records (ADRs). Decided stack: Python, Google ADK, Pydantic, ChromaDB (local RAG), MCPToolset, FastAPI, and SQLite/PostgreSQL via `DatabaseSessionService`. Planning artifacts and tickets live in `_bmad-output/initiative-archguard-adk/`.
+Multi-agent technical proposal auditor built with Python and Google Agent Development Kit (ADK) to produce Architecture Decision Records (ADRs). Stack: Python `>=3.13`, `uv`, Google ADK (`google-adk[db]`), Pydantic, ChromaDB (local RAG), `mcp` (`McpToolset`), FastAPI (planned `E03`), and SQLite/PostgreSQL via `DatabaseSessionService`. Planning artifacts and tickets live in `_bmad-output/initiative-archguard-adk/`.
 
 ## Policy
 
@@ -16,12 +16,14 @@ Multi-agent technical proposal auditor built with Python and Google Agent Develo
 
 - Active initiative & specs: `_bmad-output/initiative-archguard-adk/` (`initiative-archguard-adk.md`, `prd-archguard-adk/`, `arch-spine-archguard-adk/`, `tickets/`)
 - BMad configuration: `_bmad/config.toml`
-- Planned application package (not created yet): `src/archguard/agent.py` (orchestrator), `callbacks/`, `tools/`, `schemas`
+- Application package: `src/archguard/agent.py` (orchestrator), `config.py`, `runner.py`, `schemas.py`, `callbacks/pii_guardrail.py`, `tools/` (`rag_tool.py`, `mcp_tools.py`)
+- Tests: `tests/` (`test_pii_guardrail.py`, `test_intake_and_session.py`, `test_rag_and_mcp.py`)
 
 ## Running and verifying
 
-- TODO (greenfield): define Python version, dependencies, and `ruff`/`pytest` config in `pyproject.toml` using `uv`.
-- TODO (greenfield): verify unit/integration tests (`pytest` via `uv run`), P0 PII/HITL callback gates, and `adk eval` suite (`tool_trajectory_avg_score >= 0.90` / `>= 0.85` CI gate) once `src/archguard/` exists; refresh this block after the first code milestone.
+- Lint: `uv run ruff check .`
+- Unit & offline integration tests: `uv run pytest -q` (uses fake `BaseLlm`, `tmp_path` SQLite/ChromaDB, and mocked MCP)
+- TODO (`E03`): add `adk eval` suite (`tool_trajectory_avg_score >= 0.90` / `>= 0.85` CI gate) once `evals/` exists.
 
 ## Conventions that differ from defaults
 

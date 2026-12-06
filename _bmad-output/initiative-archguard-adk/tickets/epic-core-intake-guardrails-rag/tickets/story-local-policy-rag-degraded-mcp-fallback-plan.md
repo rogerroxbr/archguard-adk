@@ -3,7 +3,7 @@ title: 'Local Policy RAG & Degraded MCP Fallback'
 type: feature
 ticket: '2'
 created: '2026-12-05'
-status: built
+status: done
 baseline_revision: 'cebdd31f9aea56a31fa704e5b1dbcb341598ae1d'
 route: full
 route_source: auto
