@@ -18,7 +18,7 @@ from google.genai import types
 from pydantic import Field
 
 import archguard
-from archguard.agent import build_root_agent
+from archguard.agent import _enforce_critic_grounding_and_escalation, build_root_agent
 from archguard.callbacks.hitl_gate import require_architect_approval
 from archguard.callbacks.pii_guardrail import redact_pii_before_model, redact_text
 from archguard.config import ArchGuardSettings
@@ -298,7 +298,12 @@ def test_eval_config_and_evalset_schemas_and_thresholds() -> None:
 def test_evalset_is_strictly_synthetic_with_zero_pii_or_tokens() -> None:
     raw_text = EVALSET_PATH.read_text(encoding="utf-8")
     assert redact_text(raw_text) == raw_text
-    assert not re.search(r"(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{16,})", raw_text)
+    assert not re.search(
+        r"(AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{16,}|ghp_[0-9A-Za-z]{20,}|"
+        r"github_pat_[0-9A-Za-z_]{20,}|AKIA[0-9A-Z]{16}|xoxb-[0-9A-Za-z-]+|"
+        r"BEGIN [A-Z ]*PRIVATE KEY)",
+        raw_text,
+    )
 
 
 async def test_offline_agent_evaluator_passes_golden_evalset(
@@ -385,6 +390,7 @@ async def test_offline_agent_evaluator_passes_golden_evalset(
 
     assert sorted(gate_results) == ["allowed", "blocked"]
     assert publish_executions == 1
+    assert len(fake_llm.captured_requests) > 0
 
 
 async def test_offline_agent_evaluator_fails_when_below_threshold(
@@ -394,6 +400,10 @@ async def test_offline_agent_evaluator_fails_when_below_threshold(
     settings = ArchGuardSettings(
         chroma_persist_dir=str(tmp_path / "chroma_fail"),
         session_db_url=f"sqlite+aiosqlite:///{(tmp_path / 'eval_fail.db').as_posix()}",
+    )
+    monkeypatch.setattr(
+        "archguard.tools.rag_tool.get_embedding_function",
+        lambda: DeterministicHashEmbeddingFunction(),
     )
 
     async def _fake_mcp_fallback(
@@ -431,6 +441,21 @@ async def test_offline_agent_evaluator_fails_when_below_threshold(
             print_detailed_results=False,
         )
 
+    # Also verify tool_trajectory_avg_score >= 0.90 fails when expected trajectory diverges.
+    traj_eval_set = EvalSet.model_validate_json(EVALSET_PATH.read_text(encoding="utf-8"))
+    traj_eval_set.eval_cases = [traj_eval_set.eval_cases[1]]
+    traj_eval_set.eval_cases[0].conversation[0].intermediate_data.tool_uses = [  # type: ignore[union-attr]
+        types.FunctionCall(name="nonexistent_tool", args={}),
+    ]
+    with pytest.raises(AssertionError):
+        await AgentEvaluator.evaluate_eval_set(
+            agent_module=root_agent,
+            eval_set=traj_eval_set,
+            eval_config=eval_config,
+            num_runs=1,
+            print_detailed_results=False,
+        )
+
 
 def test_ci_workflow_and_p0_p3_invariants() -> None:
     workflow_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -439,18 +464,28 @@ def test_ci_workflow_and_p0_p3_invariants() -> None:
     assert "uv run pytest -q" in workflow_text
     assert "adk eval src/archguard evals/archguard.evalset.json" in workflow_text
     assert "--config_file_path evals/test_config.json" in workflow_text
+    assert "permissions:" in workflow_text
+    assert "contents: read" in workflow_text
+    assert "concurrency:" in workflow_text
     assert "GOOGLE_API_KEY" in workflow_text
 
     root = archguard.agent.root_agent
+    assert len(root.sub_agents) == 4
     llm_agents = _iter_llm_agents(root)
     assert len(llm_agents) == 7
     for llm_agent in llm_agents:
         assert llm_agent.before_model_callback is redact_pii_before_model
 
-    assert isinstance(root.sub_agents[1], ParallelAgent)
+    parallel_squad = root.sub_agents[1]
+    assert isinstance(parallel_squad, ParallelAgent)
+    assert len(parallel_squad.sub_agents) == 3
+
     adr_loop = root.sub_agents[2]
     assert isinstance(adr_loop, LoopAgent)
     assert adr_loop.max_iterations == 3
+    critic = adr_loop.sub_agents[1]
+    assert isinstance(critic, LlmAgent)
+    assert critic.after_agent_callback is _enforce_critic_grounding_and_escalation
 
     publisher = root.sub_agents[3]
     assert isinstance(publisher, LlmAgent)

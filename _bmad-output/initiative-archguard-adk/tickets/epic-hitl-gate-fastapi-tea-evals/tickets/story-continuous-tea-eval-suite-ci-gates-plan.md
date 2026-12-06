@@ -82,3 +82,21 @@ context:
 **Commands:**
 - `uv run ruff check .` -- expected: exit 0, zero lint errors
 - `uv run pytest -q` -- expected: all E01, E02, 3.1, and 3.2 eval/CI tests pass
+
+## Code Review
+
+### 2026-12-06
+
+**Code review complete.** 0 `decision-needed`, 6 `patch`, 0 `defer`, 3 rejected.
+
+- [x] [Review][Patch] Eager `from archguard import agent` runs `build_root_agent()` on any `import archguard` [src/archguard/__init__.py:3]
+- [x] [Review][Patch] Missing `permissions` and `concurrency` in `.github/workflows/ci.yml` [.github/workflows/ci.yml:1]
+- [x] [Review][Patch] Missing `tool_trajectory_avg_score` failure test in `tests/test_eval_suite.py` [tests/test_eval_suite.py:663]
+- [x] [Review][Patch] Incomplete structural assertions for `INV-5` and sub-agent counts in `test_ci_workflow_and_p0_p3_invariants` [tests/test_eval_suite.py:722]
+- [x] [Review][Patch] Narrow credential regex in `test_evalset_is_strictly_synthetic_with_zero_pii_or_tokens` [tests/test_eval_suite.py:597]
+- [x] [Review][Patch] Unused `captured_requests` spy in `_EvalFakeLlm` [tests/test_eval_suite.py:362]
+
+#### Rejected
+- **R2 (false):** Claimed `get_embedding_function` was unmocked in `test_offline_agent_evaluator_fails_when_below_threshold` — already mocked at `tests/test_eval_suite.py:672-675`.
+- **R3 (low):** `_spy_publish_adr_artifact` default `tool_context=None` — unreachable in ADK tool execution.
+- **R9 (false):** CI `POL-SEC-01` seeding and `INV-1`/`INV-4`/`INV-5` coverage — intentional degraded-MCP eval case and `pytest` P0–P3 suite coverage per `E03-REQ-05`.
